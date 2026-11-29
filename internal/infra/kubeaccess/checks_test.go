@@ -33,6 +33,10 @@ func TestVerbsRefuseBadInputWithoutCallingKubernetes(t *testing.T) {
 			_, err := r.ListPods(ctx, a, w)
 			return err
 		}},
+		{"ListVolumeClaims", func(w application.KubeWorkloadTarget, a application.KubeActor) error {
+			_, err := r.ListVolumeClaims(ctx, a, w)
+			return err
+		}},
 		{"Events", func(w application.KubeWorkloadTarget, a application.KubeActor) error {
 			_, err := r.Events(ctx, a, w)
 			return err
@@ -60,6 +64,10 @@ func TestVerbsRefuseBadInputWithoutCallingKubernetes(t *testing.T) {
 		}},
 		{"NamespaceEvents", func(w application.KubeWorkloadTarget, a application.KubeActor) error {
 			_, err := r.NamespaceEvents(ctx, a, w.Cluster, w.Namespace)
+			return err
+		}},
+		{"NamespaceVolumes", func(w application.KubeWorkloadTarget, a application.KubeActor) error {
+			_, err := r.NamespaceVolumes(ctx, a, w.Cluster, w.Namespace)
 			return err
 		}},
 		{"NamespaceTraffic", func(w application.KubeWorkloadTarget, a application.KubeActor) error {
@@ -103,7 +111,7 @@ func TestVerbsRefuseBadInputWithoutCallingKubernetes(t *testing.T) {
 				// Verbs that take no workload ignore its fields; skip the cases that cannot apply.
 				if strings.HasPrefix(c.name, "workload") || c.name == "unlisted kind" || c.name == "empty workload name" {
 					switch v.name {
-					case "ListWorkloads", "NamespaceEvents", "NamespaceTraffic", "ListCronJobs", "RunCronJob", "WatchJob":
+					case "ListWorkloads", "NamespaceEvents", "NamespaceVolumes", "NamespaceTraffic", "ListCronJobs", "RunCronJob", "WatchJob":
 						t.Skip("verb does not take a workload")
 					}
 				}

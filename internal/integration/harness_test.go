@@ -305,6 +305,8 @@ type env struct {
 	oidc    *stubOIDC
 	audit   *application.AuditService
 	auth    *application.AuthService
+	maint   *application.MaintenanceService
+	streams *application.StreamManager
 	sealer  application.Sealer
 	adminID int64
 	devID   int64
@@ -393,11 +395,12 @@ func newEnvAuth(t *testing.T, tune func(*serverhttp.Options), tuneAuth func(*app
 	reqs := application.NewAccessRequestService(store, audit, policy, argo, notify, clock)
 	admin := application.NewAdminService(store, audit, policy, settings, notify, auth, streams, access, clock, logger)
 	clusters := application.NewClusterService(store, kube, noCreds{}, audit, policy, clock, logger)
+	maint := application.NewMaintenanceService(store, nil, reqs, settings, audit, execSvc, clock, logger)
 
 	go audit.Run(ctx)
 	go streams.Run(ctx)
 
-	e := &env{t: t, store: store, clock: clock, kube: kube, rec: rec, sink: sink, policy: policy, argo: argo, argoAPI: argoClient, cancel: cancel, sealer: sl, oidc: oidcStub, auth: auth, audit: audit}
+	e := &env{t: t, store: store, clock: clock, kube: kube, rec: rec, sink: sink, policy: policy, argo: argo, argoAPI: argoClient, cancel: cancel, sealer: sl, oidc: oidcStub, auth: auth, audit: audit, maint: maint, streams: streams}
 	e.seed(ctx)
 	if err := argo.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -629,14 +632,23 @@ func (w *wsClient) output() string {
 }
 
 func (w *wsClient) control(typ string) map[string]any {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for _, c := range w.controls {
-		if c["type"] == typ {
-			return c
-		}
+	if cs := w.controlsOf(typ); len(cs) > 0 {
+		return cs[0]
 	}
 	return nil
+}
+
+// controlsOf returns every control message of the type, oldest first.
+func (w *wsClient) controlsOf(typ string) []map[string]any {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []map[string]any
+	for _, c := range w.controls {
+		if c["type"] == typ {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {

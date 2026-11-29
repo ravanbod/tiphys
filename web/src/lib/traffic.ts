@@ -1,4 +1,5 @@
 import type { TrafficEdge, TrafficGraph, TrafficNode } from '../api';
+import { flowPath } from './flow';
 
 export const TRAFFIC_COLUMNS = ['Entry', 'Ingress / route', 'Service', 'Workload'] as const;
 
@@ -93,21 +94,5 @@ export function trafficRules(g: TrafficGraph, n: TrafficNode): string[] {
 
 /** The edges and nodes upstream and downstream of a node (the node included). */
 export function trafficPath(g: TrafficGraph, id: string): { nodes: Set<string>; edges: Set<TrafficEdge> } {
-  const nodes = new Set([id]);
-  const edges = new Set<TrafficEdge>();
-  const walk = (forward: boolean) => {
-    const queue = [id];
-    for (let cur = queue.shift(); cur !== undefined; cur = queue.shift()) {
-      for (const e of g.edges) {
-        if ((forward ? e.from : e.to) !== cur || edges.has(e)) continue;
-        const next = forward ? e.to : e.from;
-        edges.add(e);
-        nodes.add(next);
-        queue.push(next);
-      }
-    }
-  };
-  walk(true);
-  walk(false);
-  return { nodes, edges };
+  return flowPath(g.edges, id);
 }

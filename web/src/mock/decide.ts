@@ -3,8 +3,8 @@ import { zonedParts, zonedToInstant } from '../lib/time';
 import { DAY, HOUR, bgAt, getDb } from './db';
 import type { MockUser } from './db';
 
-export const ACTIONS: Action[] = ['logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
-export const WORKLOAD_ACTIONS: WorkloadAction[] = ['logs', 'exec', 'restart', 'run-job'];
+export const ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
+export const WORKLOAD_ACTIONS: WorkloadAction[] = ['view', 'logs', 'exec', 'restart', 'run-job'];
 
 export function envOf(cluster: string, ns: string): string {
   const d = getDb();
@@ -67,7 +67,8 @@ export function decide(u: MockUser, cluster: string, ns: string, kind: WorkloadK
   if (kind && kind !== 'CronJob' && action === 'run-job') return { allowed: false, reason: 'no_grant', ...base };
   if (kind && (action === 'sync' || action === 'rollback')) return { allowed: false, reason: 'no_grant', ...base };
   const now = Date.now();
-  const mine = userGrants(u).filter((g) => g.actions.includes(action));
+  // Every action includes view.
+  const mine = userGrants(u).filter((g) => (action === 'view' ? g.actions.length > 0 : g.actions.includes(action)));
   const matched = mine.map((g) => ({ g, c: covers(g, cluster, ns, kind, name) })).filter((x) => x.c.match);
   const live = matched.filter((x) => !x.g.expired && !(x.g.expiresAt && Date.parse(x.g.expiresAt) < now));
   const usable = live.filter((x) => !(x.c.project && d.argo.stale));

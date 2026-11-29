@@ -1,4 +1,5 @@
 import type { Action, JobSummary, WorkloadKind } from '../api/types';
+import { readAction } from '../lib/decision';
 
 export function isProd(env: string | null | undefined): boolean {
   return (env ?? '').toLowerCase() === 'prod' || (env ?? '').toLowerCase() === 'production';
@@ -17,9 +18,9 @@ export function KindTag({ kind }: { kind: WorkloadKind | string }) {
   return <span className="tag">{kind}</span>;
 }
 
-/** logs is read-only (plain chip); write actions use the dark `.act` chip. */
+/** view and logs are read-only (plain chip); write actions use the dark `.act` chip. */
 export function ActionChip({ action }: { action: Action }) {
-  return <span className={`chip${action === 'logs' ? '' : ' act'}`}>{action}</span>;
+  return <span className={`chip${readAction(action) ? '' : ' act'}`}>{action}</span>;
 }
 
 export function ActionChips({ actions, nowrap }: { actions: Action[]; nowrap?: boolean }) {

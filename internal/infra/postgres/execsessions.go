@@ -127,8 +127,12 @@ func (r execSessionRepo) List(ctx context.Context, f application.ExecSessionFilt
 	return ss, mapErr(err, "list exec sessions")
 }
 
-func (r execSessionRepo) EndAbandoned(ctx context.Context, at time.Time) (int64, error) {
+func (r execSessionRepo) EndStale(ctx context.Context, startedBefore, at time.Time, except []string) (int64, error) {
+	if except == nil {
+		except = []string{}
+	}
 	tag, err := r.q.Exec(ctx, `
-		UPDATE exec_sessions SET ended_at = $1, end_reason = 'portal_restart' WHERE ended_at IS NULL`, at)
-	return tag.RowsAffected(), mapErr(err, "end abandoned exec sessions")
+		UPDATE exec_sessions SET ended_at = $2, end_reason = 'abandoned'
+		WHERE ended_at IS NULL AND started_at < $1 AND NOT (id::text = ANY($3))`, startedBefore, at, except)
+	return tag.RowsAffected(), mapErr(err, "end stale exec sessions")
 }

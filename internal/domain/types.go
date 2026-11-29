@@ -15,7 +15,11 @@ import (
 type Action string
 
 const (
-	ActionLogs    Action = "logs" // includes events and pod status
+	// ActionView sees workloads, their pods and status, CronJobs and (on a
+	// whole namespace) the traffic graph. Every other action includes it
+	// (Grant.HasAction), and like logs it is never limited by time.
+	ActionView    Action = "view"
+	ActionLogs    Action = "logs" // log content, events and other pods
 	ActionExec    Action = "exec"
 	ActionRestart Action = "restart"
 	ActionRunJob  Action = "run-job"
@@ -28,18 +32,23 @@ const (
 )
 
 // AllActions lists every action in display order.
-var AllActions = []Action{ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback}
+var AllActions = []Action{ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback}
 
 // WorkloadActions are the actions on a workload (all but the app actions).
-var WorkloadActions = []Action{ActionLogs, ActionExec, ActionRestart, ActionRunJob}
+var WorkloadActions = []Action{ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob}
 
 func (a Action) Valid() bool {
 	switch a {
-	case ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback:
+	case ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback:
 		return true
 	}
 	return false
 }
+
+// TimeLimited reports whether time windows and holidays apply to the
+// action: reading (view, logs) is never limited, so it never needs
+// break-glass.
+func (a Action) TimeLimited() bool { return a != ActionView && a != ActionLogs }
 
 // OnApp reports whether the action applies to a whole Argo CD application
 // (sync, rollback) rather than to a workload.
@@ -292,7 +301,12 @@ func (g Grant) Expired(now time.Time) bool {
 	return g.ExpiresAt != nil && !now.Before(*g.ExpiresAt)
 }
 
+// HasAction reports whether the grant gives the action; every action
+// includes view.
 func (g Grant) HasAction(a Action) bool {
+	if a == ActionView {
+		return len(g.Actions) > 0 // every action includes view
+	}
 	for _, x := range g.Actions {
 		if x == a {
 			return true
@@ -487,6 +501,9 @@ func (w TimeWindow) Validate() error {
 	for _, a := range w.Actions {
 		if !a.Valid() {
 			return fmt.Errorf("invalid action %q", a)
+		}
+		if a == ActionView {
+			return fmt.Errorf("view is never limited by time windows")
 		}
 	}
 	if len(w.Days) == 0 {

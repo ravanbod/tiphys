@@ -669,6 +669,68 @@ func TestDecide_LogsAreNeverLimitedByTimeRules(t *testing.T) {
 
 var dev1 = Subject{ID: 1, Role: RoleUser}
 
+func TestDecide_EveryActionIncludesView(t *testing.T) {
+	now := wed1000
+	wl := WorkloadRef{KindDeployment, "api"}
+	f := fixture{
+		argo:  testArgo(now.Add(-time.Minute)),
+		clEnv: map[string]string{"prod-1": "prod"},
+		grants: []Grant{
+			teamGrant(1, 10, Scope{Kind: ScopeNamespace, Cluster: "prod-1", Namespace: "a"}, ActionRestart),
+			teamGrant(2, 10, Scope{Kind: ScopeWorkloads, Cluster: "prod-1", Namespace: "b", Workloads: []WorkloadRef{wl}}, ActionExec),
+			teamGrant(3, 10, Scope{Kind: ScopeArgoProject, ArgoProject: "payments"}, ActionSync),
+			teamGrant(4, 10, Scope{Kind: ScopeNamespace, Cluster: "prod-1", Namespace: "c"}, ActionView),
+		},
+		// Closes everything but reading all day on Wednesday.
+		windows: []TimeWindow{{ID: 1, Name: "freeze", ScopeKind: WindowGlobal, Actions: []Action{ActionRestart, ActionExec, ActionSync},
+			Days: []time.Weekday{time.Wednesday}, Start: 0, End: 23*60 + 59, Effect: DenyInside, Enabled: true}},
+	}
+	p := f.policy()
+	cases := []struct {
+		name   string
+		target Target
+		action Action
+		allow  bool
+		reason Reason
+	}{
+		{"restart on the namespace gives view on it", Target{Cluster: "prod-1", Namespace: "a"}, ActionView, true, ReasonAllowed},
+		{"and on its workloads", Target{Cluster: "prod-1", Namespace: "a", Workload: wl}, ActionView, true, ReasonAllowed},
+		{"but not logs", Target{Cluster: "prod-1", Namespace: "a"}, ActionLogs, false, ReasonNoGrant},
+		{"exec on a workload gives view on it", Target{Cluster: "prod-1", Namespace: "b", Workload: wl}, ActionView, true, ReasonAllowed},
+		{"not on its namespace", Target{Cluster: "prod-1", Namespace: "b"}, ActionView, false, ReasonNoGrant},
+		{"not on other workloads", Target{Cluster: "prod-1", Namespace: "b", Workload: WorkloadRef{KindDeployment, "other"}}, ActionView, false, ReasonNoGrant},
+		{"sync on a project gives view on its namespaces", Target{Cluster: "prod-1", Namespace: "payments-api"}, ActionView, true, ReasonAllowed},
+		{"view alone", Target{Cluster: "prod-1", Namespace: "c"}, ActionView, true, ReasonAllowed},
+		{"view alone gives nothing else", Target{Cluster: "prod-1", Namespace: "c"}, ActionRestart, false, ReasonNoGrant},
+		{"no grant", Target{Cluster: "prod-1", Namespace: "d"}, ActionView, false, ReasonNoGrant},
+		{"the window still closes restart", Target{Cluster: "prod-1", Namespace: "a"}, ActionRestart, false, ReasonOutsideWindow},
+	}
+	for _, c := range cases {
+		d := Decide(p, dev, c.target, c.action, now)
+		if d.Allowed != c.allow || d.Reason != c.reason {
+			t.Errorf("%s: %+v", c.name, d)
+		}
+		if c.action == ActionView && (d.ClosesAt != nil || d.ReopensAt != nil || d.BreakGlassID != nil) {
+			t.Errorf("%s: view is never limited by time: %+v", c.name, d)
+		}
+	}
+	if got := p.GrantedActions(dev, "prod-1", "b", now); !slices.Equal(got, []Action{ActionView, ActionExec}) {
+		t.Errorf("granted actions through a workload grant: %v", got)
+	}
+}
+
+func TestTimeWindowRefusesView(t *testing.T) {
+	w := TimeWindow{Name: "w", ScopeKind: WindowGlobal, Actions: []Action{ActionExec, ActionView},
+		Days: []time.Weekday{time.Monday}, Start: 0, End: 60, Effect: AllowInside}
+	if err := w.Validate(); err == nil {
+		t.Fatal("a window listing view must be refused")
+	}
+	w.Actions = []Action{ActionExec}
+	if err := w.Validate(); err != nil {
+		t.Fatalf("exec window: %v", err)
+	}
+}
+
 func TestDecideApp(t *testing.T) {
 	now := wed1000
 	ns := func(cluster, namespace string) Scope {

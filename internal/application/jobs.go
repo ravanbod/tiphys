@@ -10,8 +10,8 @@ import (
 )
 
 // MaintenanceService runs the nightly jobs: audit retention (under the
-// retention database role), expiry of old pending requests, and cleanup of
-// exec sessions left open by a crash. Recording retention is enforced by
+// retention database role) and expiry of old pending requests, and every few
+// minutes the cleanup of exec sessions left open by a crash or a failed start. Recording retention is enforced by
 // Object Lock periods and the bucket lifecycle rule, not by the portal.
 type MaintenanceService struct {
 	store     Store
@@ -19,24 +19,36 @@ type MaintenanceService struct {
 	requests  *AccessRequestService
 	settings  *SettingsService
 	audit     *AuditService
+	exec      *ExecService
 	clock     Clock
 	logger    *zap.Logger
 }
 
-func NewMaintenanceService(store Store, retention AuditRetention, requests *AccessRequestService, settings *SettingsService, audit *AuditService, clock Clock, logger *zap.Logger) *MaintenanceService {
-	return &MaintenanceService{store: store, retention: retention, requests: requests, settings: settings, audit: audit, clock: clock, logger: logger}
+func NewMaintenanceService(store Store, retention AuditRetention, requests *AccessRequestService, settings *SettingsService, audit *AuditService, exec *ExecService, clock Clock, logger *zap.Logger) *MaintenanceService {
+	return &MaintenanceService{store: store, retention: retention, requests: requests, settings: settings, audit: audit, exec: exec, clock: clock, logger: logger}
 }
 
-// AbandonedSessions closes exec sessions that were open when the portal
-// stopped. Call it once at startup.
-func (s *MaintenanceService) AbandonedSessions(ctx context.Context) {
-	n, err := s.store.Repos().ExecSessions.EndAbandoned(ctx, s.clock.Now())
+// staleSessionGrace is added to the maximum session length before an open
+// session that no process holds is closed.
+const staleSessionGrace = 5 * time.Minute
+
+// staleSessionEvery is how often StaleSessions runs.
+const staleSessionEvery = 5 * time.Minute
+
+// StaleSessions closes exec sessions that are open in the database but held
+// by no portal process and older than the maximum session length, which no
+// live session can outlive. Sessions this process holds are skipped: they
+// keep the limit they started with, which may be higher than the current one.
+func (s *MaintenanceService) StaleSessions(ctx context.Context) {
+	now := s.clock.Now()
+	maxLen := time.Duration(s.settings.Get().ExecMaxSessionMinutes) * time.Minute
+	n, err := s.store.Repos().ExecSessions.EndStale(ctx, now.Add(-maxLen-staleSessionGrace), now, s.exec.LiveIDs())
 	if err != nil {
-		s.logger.Error("failed to close abandoned exec sessions", zap.Error(err))
+		s.logger.Error("failed to close stale exec sessions", zap.Error(err))
 		return
 	}
 	if n > 0 {
-		s.logger.Warn("closed exec sessions left open by a restart", zap.Int64("count", n))
+		s.logger.Warn("closed exec sessions no portal process holds", zap.Int64("count", n))
 	}
 }
 
@@ -66,6 +78,8 @@ func (s *MaintenanceService) RunOnce(ctx context.Context) {
 func (s *MaintenanceService) Run(ctx context.Context) {
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
+	stale := time.NewTicker(staleSessionEvery)
+	defer stale.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -73,6 +87,8 @@ func (s *MaintenanceService) Run(ctx context.Context) {
 		case <-timer.C:
 			s.RunOnce(ctx)
 			timer.Reset(24 * time.Hour)
+		case <-stale.C:
+			s.StaleSessions(ctx)
 		}
 	}
 }

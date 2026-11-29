@@ -62,6 +62,28 @@ graph are matched in memory too); the only selector is
 
 - **ListNamespaces** lists namespace names of a cluster (the only verb without a namespace argument). Protected namespaces are left out. It needs the `namespaces` get/list rule in `tiphys-actions`; without it the call is forbidden and the portal uses Argo CD's namespaces only.
 
+- **ListVolumeClaims** lists the PVCs of a workload's pods (`volumes.go`): the
+  claims its pod template names, the claims and generic ephemeral volumes
+  (`<pod>-<volume>`) of its pods (owner chain checked as for ListPods) and, for
+  a StatefulSet, every `<template>-<statefulset>-<ordinal>` of its claim
+  templates, also those no pod mounts after a scale-down. It lists the
+  namespace's PVCs once and matches names in memory (no selector is sent); a
+  name a pod or the template uses with no PVC is returned as `Missing`.
+  Resizing is a bound claim requesting more than its capacity, or a
+  `Resizing`/`FileSystemResizePending` condition. PersistentVolumes are not
+  read (cluster-scoped). Needs the `persistentvolumeclaims` get/list rule in
+  `tiphys-actions`; a cluster whose chart lacks it answers 403, returned as
+  `ErrVolumesUnavailable`.
+
+- **NamespaceVolumes** lists every PVC of a namespace with what uses it
+  (`volumes.go`): it lists the namespace's PVCs, Pods, ReplicaSets, Jobs and
+  StatefulSets once and resolves each pod's owner chain in memory
+  (`workloadOf`, as ListOtherPods does). A PVC belongs to the workloads whose
+  pods mount it, to a StatefulSet whose claim template names it
+  (`<template>-<statefulset>-<ordinal>`), and for pods of no workload to their
+  controller or the bare pod. Missing claims and `ErrVolumesUnavailable` as
+  for ListVolumeClaims.
+
 - **NamespaceTraffic** builds the namespace page's traffic graph: load balancer
   addresses (Ingress and LoadBalancer Service status) and Gateways → Ingresses,
   HTTPRoutes and GRPCRoutes → Services → the workloads of the running pods each

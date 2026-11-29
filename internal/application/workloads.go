@@ -99,8 +99,9 @@ type WorkloadView struct {
 // WorkloadDetailView adds detail to a WorkloadView.
 type WorkloadDetailView struct {
 	WorkloadView
-	ArgoApp      string
-	CronJobCount int
+	ArgoApp string
+	// NamespaceView: view on the whole namespace (its volumes and traffic).
+	NamespaceView bool
 	// PodDelete: the cluster allows deleting the workload's pods (it has the
 	// tiphys-pod-delete-only policy and the kind has replaceable pods).
 	PodDelete bool
@@ -261,7 +262,7 @@ func (s *WorkloadService) kubeErr(cluster string, err error) error {
 		return nil
 	case errors.Is(err, ErrProtectedNamespace), errors.Is(err, ErrPodNotInWorkload), errors.Is(err, ErrPodHasWorkload), errors.Is(err, ErrInvalidName),
 		errors.Is(err, ErrAlreadyRunning), errors.Is(err, ErrNotFound), errors.Is(err, context.Canceled),
-		errors.Is(err, ErrPodDeleteUnavailable), errors.Is(err, ErrConflict):
+		errors.Is(err, ErrPodDeleteUnavailable), errors.Is(err, ErrVolumesUnavailable), errors.Is(err, ErrConflict):
 		return err
 	}
 	return &ClusterError{Cluster: cluster, Err: err}
@@ -291,14 +292,15 @@ func validateNames(ns string, ref domain.WorkloadRef) error {
 }
 
 // requireAnyGrant denies (and audits) when the principal has no usable
-// grant for the namespace, so a probe of a namespace gives a clear reason.
+// grant for the namespace (none gives view), so a probe of a namespace
+// gives a clear reason.
 func (s *WorkloadService) requireAnyGrant(ctx context.Context, p Principal, cluster, ns string) error {
 	if len(s.access.GrantedActions(p, cluster, ns)) > 0 {
 		return nil
 	}
-	_, err := s.access.Authorize(ctx, p, nsTarget(cluster, ns), domain.ActionLogs)
+	_, err := s.access.Authorize(ctx, p, nsTarget(cluster, ns), domain.ActionView)
 	if err == nil {
-		return &DeniedError{Decision: domain.Decision{Reason: domain.ReasonNoGrant}, Target: nsTarget(cluster, ns), Action: domain.ActionLogs}
+		return &DeniedError{Decision: domain.Decision{Reason: domain.ReasonNoGrant}, Target: nsTarget(cluster, ns), Action: domain.ActionView}
 	}
 	return err
 }
@@ -310,9 +312,9 @@ func (s *WorkloadService) requireWorkloadGrant(ctx context.Context, p Principal,
 	if holdsAny(am) {
 		return am, nil
 	}
-	_, err := s.access.Authorize(ctx, p, t, domain.ActionLogs)
+	_, err := s.access.Authorize(ctx, p, t, domain.ActionView)
 	if err == nil {
-		err = &DeniedError{Decision: am[domain.ActionLogs], Target: t, Action: domain.ActionLogs}
+		err = &DeniedError{Decision: am[domain.ActionView], Target: t, Action: domain.ActionView}
 	}
 	return nil, err
 }
@@ -392,26 +394,37 @@ func (s *WorkloadService) Workload(ctx context.Context, p Principal, cluster, ns
 	info.Namespace = ns
 	d := WorkloadDetailView{WorkloadView: WorkloadView{Info: info, Cluster: cluster, Environment: s.access.Environment(cluster, ns), Access: am}}
 	d.PodDelete = ref.Kind.Restartable() && s.kube.PodDeleteReady(cluster)
+	d.NamespaceView = s.access.Decide(p, nsTarget(cluster, ns), domain.ActionView).Allowed
 	if apps := s.argo.AppsFor(cluster, ns); len(apps) > 0 {
 		d.ArgoApp = apps[0].Name
-	}
-	if crons, err := s.kube.ListCronJobs(ctx, p.KubeActor(nil), cluster, ns); err == nil {
-		d.CronJobCount = len(crons)
 	}
 	return d, nil
 }
 
-// Pods lists a workload's pods (needs logs).
+// Pods lists a workload's pods and their status (needs view).
 func (s *WorkloadService) Pods(ctx context.Context, p Principal, cluster, ns string, ref domain.WorkloadRef) ([]PodInfo, error) {
 	if err := validateNames(ns, ref); err != nil {
 		return nil, err
 	}
-	d, err := s.access.Authorize(ctx, p, wlTarget(cluster, ns, ref), domain.ActionLogs)
+	d, err := s.access.Authorize(ctx, p, wlTarget(cluster, ns, ref), domain.ActionView)
 	if err != nil {
 		return nil, err
 	}
 	pods, err := s.kube.ListPods(ctx, p.KubeActor(d.BreakGlassID), KubeWorkloadTarget{Cluster: cluster, Namespace: ns, Workload: ref})
 	return pods, s.kubeErr(cluster, err)
+}
+
+// VolumeClaims lists the PVCs of a workload's pods (needs view, like Pods).
+func (s *WorkloadService) VolumeClaims(ctx context.Context, p Principal, cluster, ns string, ref domain.WorkloadRef) ([]VolumeClaimInfo, error) {
+	if err := validateNames(ns, ref); err != nil {
+		return nil, err
+	}
+	d, err := s.access.Authorize(ctx, p, wlTarget(cluster, ns, ref), domain.ActionView)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := s.kube.ListVolumeClaims(ctx, p.KubeActor(d.BreakGlassID), KubeWorkloadTarget{Cluster: cluster, Namespace: ns, Workload: ref})
+	return claims, s.kubeErr(cluster, err)
 }
 
 // Events lists a workload's events (needs logs).
@@ -462,19 +475,33 @@ func (s *WorkloadService) OtherPods(ctx context.Context, p Principal, cluster, n
 	return pods, s.kubeErr(cluster, err)
 }
 
-// NamespaceTraffic shows how traffic reaches the namespace's pods. Like
-// NamespaceEvents it needs logs on the whole namespace: the graph names every
-// exposed workload, Service and host there.
+// NamespaceTraffic shows how traffic reaches the namespace's pods. It needs
+// view on the whole namespace, so a grant on single workloads is not enough:
+// the graph names every exposed workload, Service and host there.
 func (s *WorkloadService) NamespaceTraffic(ctx context.Context, p Principal, cluster, ns string) (TrafficGraph, error) {
 	if err := validateNames(ns, domain.WorkloadRef{}); err != nil {
 		return TrafficGraph{}, err
 	}
-	d, err := s.access.Authorize(ctx, p, nsTarget(cluster, ns), domain.ActionLogs)
+	d, err := s.access.Authorize(ctx, p, nsTarget(cluster, ns), domain.ActionView)
 	if err != nil {
 		return TrafficGraph{}, err
 	}
 	g, err := s.kube.NamespaceTraffic(ctx, p.KubeActor(d.BreakGlassID), cluster, ns)
 	return g, s.kubeErr(cluster, err)
+}
+
+// NamespaceVolumes lists the namespace's PVCs and what they belong to. Like
+// the traffic graph it needs view on the whole namespace.
+func (s *WorkloadService) NamespaceVolumes(ctx context.Context, p Principal, cluster, ns string) ([]NamespaceClaim, error) {
+	if err := validateNames(ns, domain.WorkloadRef{}); err != nil {
+		return nil, err
+	}
+	d, err := s.access.Authorize(ctx, p, nsTarget(cluster, ns), domain.ActionView)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := s.kube.NamespaceVolumes(ctx, p.KubeActor(d.BreakGlassID), cluster, ns)
+	return claims, s.kubeErr(cluster, err)
 }
 
 // CronJobs lists the namespace's CronJobs the principal may use, with recent jobs.

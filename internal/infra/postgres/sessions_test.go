@@ -191,27 +191,41 @@ func TestExecSessions(t *testing.T) {
 	eq("from/to", ids(application.ExecSessionFilter{From: t0.Add(30 * time.Minute), To: t0.Add(90 * time.Minute)}), s2.ID)
 	eq("before start", ids(application.ExecSessionFilter{BeforeStart: t0.Add(time.Hour)}), s1.ID)
 	eq("limit", ids(application.ExecSessionFilter{Limit: 1}), s3.ID)
+}
 
-	// Startup cleanup closes only the open sessions, with a fixed reason.
-	at := t0.Add(5 * time.Hour)
-	n, err := f.r.ExecSessions.EndAbandoned(f.ctx, at)
+func TestEndStaleExecSessions(t *testing.T) {
+	f := newFixture(t)
+	u := f.user("u1", domain.RoleUser)
+	old := newExec(f, u.ID, nil)
+	held := newExec(f, u.ID, nil)
+	recent := newExec(f, u.ID, func(s *domain.ExecSession) { s.StartedAt = t0.Add(2 * time.Hour) })
+	ended := newExec(f, u.ID, nil)
+	must(t, f.r.ExecSessions.End(f.ctx, ended.ID, t0.Add(time.Minute), "closed", 10))
+
+	// Only open sessions started before the cutoff and not held are closed.
+	at := t0.Add(3 * time.Hour)
+	n, err := f.r.ExecSessions.EndStale(f.ctx, t0.Add(time.Hour), at, []string{held.ID})
 	must(t, err)
-	if n != 2 {
-		t.Fatalf("abandoned %d", n)
+	if n != 1 {
+		t.Fatalf("stale %d", n)
 	}
-	for _, id := range []string{s2.ID, s3.ID} {
-		got, _ := f.r.ExecSessions.Get(f.ctx, id)
-		if got.EndedAt == nil || !got.EndedAt.Equal(at) || got.EndReason != "portal_restart" {
-			t.Fatalf("abandoned session: %+v", got)
+	got, _ := f.r.ExecSessions.Get(f.ctx, old.ID)
+	if got.EndedAt == nil || !got.EndedAt.Equal(at) || got.EndReason != "abandoned" {
+		t.Fatalf("stale session: %+v", got)
+	}
+	for _, id := range []string{held.ID, recent.ID} {
+		if got, _ := f.r.ExecSessions.Get(f.ctx, id); got.EndedAt != nil {
+			t.Fatalf("session %s closed: %+v", id, got)
 		}
 	}
-	got, _ = f.r.ExecSessions.Get(f.ctx, s1.ID)
-	if got.EndReason != "closed" {
-		t.Fatalf("closed session overwritten: %+v", got)
+	if got, _ := f.r.ExecSessions.Get(f.ctx, ended.ID); got.EndReason != "closed" {
+		t.Fatalf("ended session overwritten: %+v", got)
 	}
-	n, _ = f.r.ExecSessions.EndAbandoned(f.ctx, at)
-	if n != 0 {
-		t.Fatalf("second EndAbandoned changed %d", n)
+	// No ids to skip.
+	n, err = f.r.ExecSessions.EndStale(f.ctx, t0.Add(time.Hour), at, nil)
+	must(t, err)
+	if n != 1 {
+		t.Fatalf("stale without exceptions %d", n)
 	}
 }
 

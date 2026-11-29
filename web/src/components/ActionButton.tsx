@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { Action, DecisionInfo } from '../api/types';
 import { useAuth } from '../context/auth';
 import { useBreakGlass } from '../context/breakglass';
-import { explainDecision } from '../lib/decision';
+import { explainDecision, readAction } from '../lib/decision';
 import { Icon } from './Icon';
 import type { IconName } from './Icon';
 import { breakGlassOn, breakGlassLabel } from '../lib/breakGlass';
@@ -71,7 +71,7 @@ export function ActionButton({
   }, [open]);
 
   if (!disabledText) {
-    const cls = `btn${plain || action === 'logs' ? '' : ' act'}${sm}`;
+    const cls = `btn${plain || readAction(action) ? '' : ' act'}${sm}`;
     const body = (<><Icon name={icon} />{label}</>);
     return to ? (
       <Link className={cls} to={to}>{body}</Link>

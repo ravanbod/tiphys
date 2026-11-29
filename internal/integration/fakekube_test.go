@@ -22,11 +22,13 @@ type fakeKube struct {
 	deletes  []string
 	// noPodDelete: the clusters lack the tiphys-pod-delete-only policy.
 	noPodDelete bool
-	jobs        []string
-	execs       []*fakeExec
-	debugs      []application.KubeDebugSpec
-	actors      []application.KubeActor
-	watches     []*fakeWatch
+	// noVolumes: the clusters' chart does not allow reading PVCs.
+	noVolumes bool
+	jobs      []string
+	execs     []*fakeExec
+	debugs    []application.KubeDebugSpec
+	actors    []application.KubeActor
+	watches   []*fakeWatch
 }
 
 type fakeWatch struct {
@@ -91,6 +93,33 @@ func (k *fakeKube) ListPods(_ context.Context, a application.KubeActor, w applic
 	k.record(a)
 	return []application.PodInfo{{Name: k.podFor(w), Phase: "Running", ReadyCount: 1, TotalCount: 1,
 		Containers: []application.ContainerInfo{{Name: "app", Ready: true, State: "running"}}}}, nil
+}
+
+func (k *fakeKube) ListVolumeClaims(_ context.Context, a application.KubeActor, w application.KubeWorkloadTarget) ([]application.VolumeClaimInfo, error) {
+	k.record(a)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.noVolumes {
+		return nil, application.ErrVolumesUnavailable
+	}
+	pod := k.podFor(w)
+	return []application.VolumeClaimInfo{{Name: "data-" + pod, Phase: "Bound", Requested: "10Gi", Capacity: "10Gi",
+		AccessModes: []string{"ReadWriteOnce"}, StorageClass: "ssd", VolumeMode: "Filesystem",
+		MountedBy: []application.VolumeMount{{Pod: pod, Volume: "data"}}}}, nil
+}
+
+func (k *fakeKube) NamespaceVolumes(_ context.Context, a application.KubeActor, _, ns string) ([]application.NamespaceClaim, error) {
+	k.record(a)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.noVolumes {
+		return nil, application.ErrVolumesUnavailable
+	}
+	return []application.NamespaceClaim{
+		{VolumeClaimInfo: application.VolumeClaimInfo{Name: "data-" + ns + "-0", Phase: "Bound", MountedBy: []application.VolumeMount{{Pod: ns + "-0", Volume: "data"}}},
+			Owners: []application.ClaimOwner{{Workload: &domain.WorkloadRef{Kind: domain.KindStatefulSet, Name: ns}, Pods: []string{ns + "-0"}}}},
+		{VolumeClaimInfo: application.VolumeClaimInfo{Name: "leftover", Phase: "Bound"}},
+	}, nil
 }
 
 func (k *fakeKube) Events(context.Context, application.KubeActor, application.KubeWorkloadTarget) ([]application.EventInfo, error) {

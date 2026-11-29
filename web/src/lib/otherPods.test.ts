@@ -4,7 +4,7 @@ import { filterOtherPods, groupByOwner, ownerKind, siblings } from './otherPods'
 
 const pg = { group: 'postgresql.cnpg.io', kind: 'Cluster', name: 'pg-main' };
 const pod = (name: string, owner: OtherPod['owner'], ready = '1/1'): OtherPod => ({
-  name, owner, ready, phase: 'Running', restarts: 0, node: 'n1', createdAt: '', lastTermination: null, lastTerminatedAt: null, job: null, containers: [],
+  name, owner, ready, phase: 'Running', restarts: 0, node: 'n1', createdAt: '', lastTermination: null, lastTerminatedAt: null, job: null, containers: [], volumes: [],
 });
 const pods = [pod('debug', null), pod('tmp', null, '0/1'), pod('pg-main-1', pg), pod('pg-main-2', pg, '0/1'), pod('pg-main-3', pg)];
 

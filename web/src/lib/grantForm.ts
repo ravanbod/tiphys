@@ -25,7 +25,7 @@ export interface GrantForm {
 /** Sync and rollback act on whole Argo CD applications, which a workloads scope cannot cover. */
 export const APP_SCOPE_HINT = 'Sync and rollback need a namespace, cluster, environment or Argo project scope: they apply to whole Argo CD applications.';
 
-export const ACTIONS: Action[] = ['logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
+export const ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
 
 /** Whether the action acts on a whole Argo CD application (sync, rollback). */
 export function isAppAction(a: Action): a is AppAction {
@@ -125,7 +125,7 @@ export function grantInputFromForm(f: GrantForm): GrantInput {
   };
 }
 
-const VERB: Record<Action, string> = { logs: 'read logs', exec: 'exec', restart: 'restart', 'run-job': 'run jobs', sync: 'sync Argo CD apps', rollback: 'roll back Argo CD apps' };
+const VERB: Record<Action, string> = { view: 'see workloads and traffic', logs: 'read logs', exec: 'exec', restart: 'restart', 'run-job': 'run jobs', sync: 'sync Argo CD apps', rollback: 'roll back Argo CD apps' };
 
 /** "read logs, exec and restart" */
 export function actionPhrase(actions: Action[]): string {

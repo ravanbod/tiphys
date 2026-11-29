@@ -4,8 +4,8 @@ import type {
   AccessCheckInput, AccessGrant, ApiTokenInput, ApiTokenView, AccessRequest, Action, AdminOverview, AppSummary, ArgoAppStatus, ArgoDeploy, ArgoDiff, ArgoRollbackPlan, ArgoStatus, ArgoSyncPlan, AuditFilters, AuditPage, BreakGlass, BreakGlassRequest,
   CatalogCluster, CatalogWorkload, ClusterView, CreateAccessRequest, CreateAccessRequestBatch, CronJobSummary, DecisionExplain,
   EnvironmentOverride, EnvironmentOverrideInput, ExecSessionDetail, ExecSessionView, GrantFilters, GrantInput,
-  GrantView, HolidayInput, HolidayView, K8sEvent, ManagedTeamView, Me, MyAccess, NamespaceApp, NamespaceSummary, OtherPod, Pod, SessionFilters, TrafficGraph,
-  SettingsView, TeamMember, TeamView, TimeWindowInput, TimeWindowView, UserView, WorkloadDetail, WorkloadKind, WorkloadSummary,
+  GrantView, HolidayInput, HolidayView, K8sEvent, ManagedTeamView, Me, MyAccess, NamespaceApp, NamespaceClaim, NamespaceSummary, OtherPod, Pod, SessionFilters, TrafficGraph,
+  SettingsView, TeamMember, TeamView, TimeWindowInput, TimeWindowView, UserView, VolumeClaim, WorkloadDetail, WorkloadKind, WorkloadSummary,
   Role, RollbackAppInput, SyncAppInput,
 } from './types';
 
@@ -53,9 +53,12 @@ export const api = {
   workload: (r: WorkloadRef) => get<WorkloadDetail>(workloadPath(r)),
   pods: (r: WorkloadRef) => get<Pod[]>(`${workloadPath(r)}/pods`),
   events: (r: WorkloadRef) => get<K8sEvent[]>(`${workloadPath(r)}/events`),
+  volumes: (r: WorkloadRef) => get<VolumeClaim[]>(`${workloadPath(r)}/volumes`),
   otherPods: (cluster: string, ns: string) => get<OtherPod[]>(podsPath({ cluster, namespace: ns })),
   namespaceEvents: (cluster: string, ns: string) =>
     get<K8sEvent[]>(`/clusters/${seg(cluster)}/namespaces/${seg(ns)}/events`),
+  namespaceVolumes: (cluster: string, ns: string) =>
+    get<NamespaceClaim[]>(`/clusters/${seg(cluster)}/namespaces/${seg(ns)}/volumes`),
   namespaceTraffic: (cluster: string, ns: string) =>
     get<TrafficGraph>(`/clusters/${seg(cluster)}/namespaces/${seg(ns)}/traffic`),
   whoHasAccess: (t: { cluster: string; namespace: string; kind?: WorkloadKind; name?: string }) =>

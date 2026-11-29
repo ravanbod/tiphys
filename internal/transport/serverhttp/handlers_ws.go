@@ -145,6 +145,8 @@ func controlMessage(sc application.StreamControl) any {
 	switch sc.Type {
 	case "warning":
 		return map[string]any{"type": "warning", "code": "closing_soon", "closesAt": timeStr(sc.ClosesAt), "reason": sc.Reason, "message": sc.Message}
+	case "warning_cleared":
+		return map[string]any{"type": "warning_cleared", "reason": sc.Reason}
 	default:
 		return map[string]any{"type": "closes_at", "closesAt": timeStr(sc.ClosesAt)}
 	}
@@ -156,10 +158,6 @@ func controlMessage(sc application.StreamControl) any {
 // `recording_failed` or `cluster_error`) followed by a policy-violation close.
 // Nothing was opened on the cluster and the refusal was audited by the service.
 func (h *Handler) refuseWS(c *gin.Context, err error) {
-	ws, ok := h.upgrade(c)
-	if !ok {
-		return
-	}
 	msg := map[string]any{"type": "end", "reason": string(application.EndDenied), "message": "Access was denied."}
 	var denied *application.DeniedError
 	var invalid *application.InvalidError
@@ -190,6 +188,11 @@ func (h *Handler) refuseWS(c *gin.Context, err error) {
 	default:
 		h.logger.Warn("stream could not be opened", requestid.Field(c.Request.Context()), zap.String("path", c.FullPath()), zap.Error(err))
 		msg["reason"], msg["code"], msg["message"] = string(application.EndClusterError), "cluster_error", "The cluster could not be reached or refused the request."
+	}
+	// Unexpected errors are logged above, also when the client is gone.
+	ws, ok := h.upgrade(c)
+	if !ok {
+		return
 	}
 	_ = ws.control(msg)
 	ws.close(websocket.ClosePolicyViolation, "refused")

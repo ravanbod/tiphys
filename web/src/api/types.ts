@@ -1,7 +1,7 @@
 // Mirrors docs/api.md. Keep in sync with the backend contract.
 
 /** `sync` and `rollback` act on a whole Argo CD application; the others on a workload. */
-export type Action = 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback';
+export type Action = 'view' | 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback';
 export type AppAction = Extract<Action, 'sync' | 'rollback'>;
 export type WorkloadAction = Exclude<Action, AppAction>;
 export type Role = 'user' | 'auditor' | 'admin';
@@ -319,9 +319,12 @@ export interface WorkloadDetail extends WorkloadSummary {
   images: string[];
   createdAt: string;
   lastRolloutAt: string | null;
-  cronJobCount: number;
   /** The cluster has the tiphys-pod-delete-only policy and the kind has replaceable pods. */
   podDelete: boolean;
+  /** The pod template mounts PVCs, or the StatefulSet has claim templates: the pods show their PVCs. */
+  volumeClaims: boolean;
+  /** view on the whole namespace: its Volumes and Traffic tabs can be opened. */
+  namespaceView: boolean;
 }
 
 export interface PodContainer {
@@ -354,6 +357,44 @@ export interface Pod {
   /** The Job controlling the pod, for a CronJob's pods. */
   job: string | null;
   containers: PodContainer[];
+  /** PVC-backed volumes (a generic ephemeral volume's claim is `<pod>-<volume>`). */
+  volumes: PodVolume[];
+}
+
+export interface PodVolume {
+  name: string;
+  claim: string;
+  readOnly: boolean;
+}
+
+/** A PVC of a workload's pods, or one a StatefulSet's claim templates made (also with no pod after a scale-down). */
+export interface VolumeClaim {
+  name: string;
+  /** `Missing`: a pod or the template names a PVC that does not exist. */
+  phase: 'Bound' | 'Pending' | 'Lost' | 'Terminating' | 'Missing' | string;
+  requested: string | null;
+  /** null until bound. */
+  capacity: string | null;
+  accessModes: string[];
+  storageClass: string | null;
+  volumeMode: string | null;
+  resizing: boolean;
+  mountedBy: { pod: string; volume: string; readOnly: boolean }[];
+  /** null for a Missing claim. */
+  createdAt: string | null;
+}
+
+/** A namespace's PVC with what it belongs to; owners is empty when nothing uses it. */
+export interface NamespaceClaim extends VolumeClaim {
+  owners: ClaimOwner[];
+}
+
+/** A workload or, for pods no workload owns, their controller (`other`); neither for a bare pod. */
+export interface ClaimOwner {
+  workload: { kind: WorkloadKind; name: string } | null;
+  other: PodOwner | null;
+  /** Its pods that mount the claim; empty for a StatefulSet's claim no pod mounts. */
+  pods: string[];
 }
 
 /** A controller owner reference. */
@@ -483,6 +524,7 @@ export type EndReason =
   | 'recording_failed'
   | 'cluster_error'
   | 'portal_restart'
+  | 'abandoned'
   | 'denied';
 
 export type ServerControl =
@@ -500,6 +542,8 @@ export type ServerControl =
       breakGlassId: number | null;
     }
   | { type: 'warning'; code: 'closing_soon'; closesAt: string; reason: string; message: string }
+  /** exec only: activity withdrew the warning with this reason (idle_timeout) */
+  | { type: 'warning_cleared'; reason: string }
   | { type: 'closes_at'; closesAt: string | null }
   | { type: 'truncated' }
   | { type: 'end'; reason: EndReason; message: string };

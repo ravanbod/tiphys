@@ -88,6 +88,11 @@ Details live in `spec.md` and `docs/`; these are the rules easy to break.
   (`argo_stale`); other grants are unaffected. Argo CD only annotates
   namespaces the clusters report (`ClusterAccess.ListNamespaces`, cached 30 s,
   plus namespaces the user's grants name); it never adds a namespace or cluster.
+- **View** (`domain.ActionView`): workloads, pods and status, CronJobs, live
+  changes and the namespace's traffic; events and log content stay `logs`.
+  Every action includes it (`Grant.HasAction`), on its grant's scope; like
+  logs it is never time-limited (`Action.TimeLimited`), and time windows
+  refuse it. Merging requests stays literal (`unionActions`).
 - **Auditors work like users** (`Role.UsesGrants`) and also read audit,
   sessions and configuration. Only admins change configuration or decide
   requests; `/my/access` lists only the caller's own requests.
@@ -111,6 +116,13 @@ Details live in `spec.md` and `docs/`; these are the rules easy to break.
   (`WorkloadDetail.podDelete`, `ClusterAccess.PodDeleteReady`) and refused
   (`ErrPodDeleteUnavailable`) on clusters lacking the chart's
   `tiphys-pod-delete-only` policy (VAP or Kyverno).
+- **Volumes**: the namespace page's flow (`kubeaccess.NamespaceVolumes`,
+  `WorkloadService.NamespaceVolumes`, `view` on the whole namespace like
+  traffic) and each pod's PVCs on its workload page
+  (`kubeaccess.ListVolumeClaims`, `view` on the workload): PVCs from
+  templates, pods and a StatefulSet's claim templates (also those no pod
+  mounts), matched by name in memory; PVs are never read. Needs the chart's `persistentvolumeclaims`
+  rule; without it 409 `volumes_unavailable` (no privilege-check flag).
 - **Other pods** (`ListOtherPods`, `OtherPodLogs`, `WorkloadService.OtherPods`):
   pods whose owner chain leads to no workload kind (CloudNativePG instances,
   bare pods). Logs only, decided on the namespace target (no workload), so a
@@ -123,6 +135,18 @@ Details live in `spec.md` and `docs/`; these are the rules easy to break.
   VAP.
 - **Exec recording**: 30 s segments, segment 0 written at start (a dead MinIO
   refuses the session); a failed flush ends it with `recording_failed`.
+- **Stale exec sessions**: `MaintenanceService.StaleSessions` (every 5 min)
+  ends rows still open but held by no process (`ExecService.LiveIDs`) once
+  older than the max session length + 5 min (`abandoned`); there is no
+  startup cleanup, since the old pod is still running during a deploy. Limits
+  are copied into the stream at open, so setting changes affect only new
+  sessions.
+- **Closing warnings** (`StreamManager.enforceDeadlines`): 5 min before
+  closes_at, max duration and shutdown, `idleWarningLead` before an idle
+  close; input withdraws only the idle one (`warning_cleared`). On SIGTERM
+  `StreamManager.BeginShutdown` makes now + `SHUTDOWN_DRAIN_SECONDS` every
+  stream's deadline (`portal_restart`); users cannot postpone it. The exec
+  page adds the tab title and a desktop notification (`useClosingAlert`).
 - `closes_at` is the first instant `Decide` would deny (windows, holidays,
   grant expiries, break-glass end).
 - **WebSockets** authenticate with the cookie, check `Origin`, take CSRF as
@@ -151,8 +175,8 @@ Details live in `spec.md` and `docs/`; these are the rules easy to break.
   `oidc.Dev` on the normal login path; `admin` is promoted through the
   `tiphys-dev-admins` group.
 - **Traffic graph** (`kubeaccess.NamespaceTraffic`) is read from the cluster,
-  not Argo, including Istio ambient waypoints; authorized as `logs` on the
-  namespace. In-cluster grouping: `inClusterNodes` in `web/src/lib/traffic.ts`.
+  not Argo, including Istio ambient waypoints; authorized as `view` on the
+  namespace (a `workloads` grant never covers it). In-cluster grouping: `inClusterNodes` in `web/src/lib/traffic.ts`.
 - **Argo CD sync and rollback** are separate actions (not on `workloads`
   scopes). `domain.DecideApp` needs the action on every namespace the app
   touches and a fresh cache; cluster-scoped resources are admin only except
@@ -226,10 +250,10 @@ images from Docker Hub unless `BASE_REGISTRY` (and `GOPROXY`, `GOSUMDB`,
 
 - v1 runs one replica; a restart drops live streams.
 - Deploys are RollingUpdate (`maxSurge: 1`, `maxUnavailable: 0`), so two pods
-  overlap briefly: the new pod's `AbandonedSessions` marks exec sessions still
-  running on the old one as ended (`portal_restart`), and in-memory state
-  (operations, live watch, rate limits) is per pod. Accepted for now; the fix
-  is per-pod session ownership (instance ID + heartbeat). Migrations must stay
-  compatible with the previous release, since it keeps running during them.
+  overlap briefly: in-memory state (operations, live watch, rate limits) is
+  per pod, and the new pod cannot watch or terminate the old pod's sessions
+  (shown "Not live"). Accepted for now; the fix is per-pod session ownership
+  (instance ID + heartbeat). Migrations must stay compatible with the
+  previous release, since it keeps running during them.
 - Loki and MinIO least-privilege users are configured outside the portal; the
   portal only proves what it can (Object Lock, push-only usage).

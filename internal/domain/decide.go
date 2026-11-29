@@ -509,9 +509,9 @@ func (p *Policy) GrantsReaching(t Target, now time.Time) []Grant {
 // timeClosed reports whether time windows or holidays close the target at
 // the given instant, and why. Break-glass is not considered here.
 func (p *Policy) timeClosed(sub Subject, t Target, env string, action Action, at time.Time) (bool, Reason) {
-	// Reading logs is never limited by time windows or holidays (so it never
-	// needs break-glass); rules that list `logs` are ignored.
-	if action == ActionLogs {
+	// Reading (view, logs) is never limited by time windows or holidays (so
+	// it never needs break-glass); rules that list `logs` are ignored.
+	if !action.TimeLimited() {
 		return false, ""
 	}
 	var allows, denies []TimeWindow
@@ -654,8 +654,8 @@ func loadLocation(name string) *time.Location {
 // window or holiday boundary may change the outcome of timeClosed, for the
 // windows that apply to this request.
 func (p *Policy) boundaries(sub Subject, t Target, env string, action Action, after time.Time) []time.Time {
-	if action == ActionLogs {
-		return nil // time rules never apply to logs
+	if !action.TimeLimited() {
+		return nil // time rules never apply to view and logs
 	}
 	end := after.Add(scheduleHorizon)
 	var out []time.Time

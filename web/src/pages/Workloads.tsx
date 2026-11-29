@@ -24,6 +24,7 @@ import { ARGO_UI } from '../lib/features';
 import { filtersOf, loadFilters, restoredQuery, saveFilters } from '../lib/workloadFilters';
 import type { FilterKey } from '../lib/workloadFilters';
 import { breakGlassKey } from '../lib/breakGlass';
+import { usableActions } from '../lib/decision';
 
 function WorkloadRows({ cluster, namespace, cols }: { cluster: string; namespace: string; cols: number }) {
   const { me } = useAuth();
@@ -216,7 +217,7 @@ export function Workloads() {
                           <td />
                           <td><span className="row"><button type="button" className="row linkbtn" aria-expanded={isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} workloads of ${n.namespace}`} onClick={() => toggleOpen(k)}><Icon name={isOpen ? 'chevd' : 'chev'} /></button><Link className="mono" to={namespaceUrl(n.cluster, n.namespace)} title="Open namespace"><b style={{ fontSize: 13, fontWeight: 500 }}>{n.namespace}</b></Link></span></td>
                           {ARGO_UI && <td>{n.argoProjects.join(', ') || '—'}</td>}<td className="mono">{n.cluster}</td><td><EnvBadge env={n.environment} /></td>
-                          <td><AppNames apps={n.apps} /></td><td><ActionChips actions={n.access} nowrap /></td>
+                          <td><AppNames apps={n.apps} /></td><td><ActionChips actions={usableActions(n.access)} nowrap /></td>
                         </tr>
                         {isOpen && <WorkloadRows cluster={n.cluster} namespace={n.namespace} cols={ARGO_UI ? 7 : 6} />}
                       </Fragment>

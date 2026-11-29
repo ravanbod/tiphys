@@ -30,6 +30,10 @@ export function otherPodLogsUrl(cluster: string, ns: string, pod: string): strin
 export function namespaceUrl(cluster: string, ns: string): string {
   return `/c/${e(cluster)}/n/${e(ns)}`;
 }
+/** The namespace's Volumes tab, with a PVC highlighted. */
+export function namespaceVolumesUrl(cluster: string, ns: string, claim?: string): string {
+  return `${namespaceUrl(cluster, ns)}?${new URLSearchParams(claim ? { tab: 'volumes', claim } : { tab: 'volumes' })}`;
+}
 export function cronJobsUrl(cluster: string, ns: string): string {
   return `/c/${e(cluster)}/n/${e(ns)}/cronjobs`;
 }

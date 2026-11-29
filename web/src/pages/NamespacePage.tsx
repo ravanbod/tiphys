@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { ApiError } from '../api';
-import type { K8sEvent, NamespaceApp, OtherPod, TrafficGraph, WorkloadAction, WorkloadSummary } from '../api';
+import type { K8sEvent, NamespaceApp, NamespaceClaim, OtherPod, TrafficGraph, WorkloadAction, WorkloadSummary } from '../api';
 import { ActionButton } from '../components/ActionButton';
 import { ArgoAppPanel } from '../components/ArgoAppPanel';
 import { CronStatus } from '../components/CronJobsPanel';
@@ -12,6 +12,7 @@ import { Empty, ErrorBanner, Loading, Skeleton } from '../components/Feedback';
 import { Icon } from '../components/Icon';
 import { Select } from '../components/Select';
 import { RunCronDialog, SyncAppDialog } from '../components/OperationDialogs';
+import { StorageFlow } from '../components/StorageFlow';
 import { TrafficFlow } from '../components/TrafficFlow';
 import { Crumbs, PageHeader } from '../components/PageHeader';
 import { WhoHasAccess } from '../components/WhoHasAccess';
@@ -25,18 +26,19 @@ import { useCronJobs } from '../hooks/useCronJobs';
 import { useUrlState } from '../hooks/useUrlState';
 import type { ApiState } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
-import { appSyncTarget, grantedOrClosed } from '../lib/decision';
+import { appSyncTarget, grantedOrClosed, usableActions } from '../lib/decision';
 import { cronJobsUrl, logsUrl, otherPodLogsUrl, workloadUrl } from '../lib/routes';
 import { fmtAge, fmtDateTime, fmtRelative } from '../lib/time';
 import { filterOtherPods, groupByOwner, ownerKind } from '../lib/otherPods';
 import { inClusterNodes, trafficRules, withoutNodes } from '../lib/traffic';
+import { VOLUMES_UNAVAILABLE_TEXT, claimProblem, volumesUnavailable } from '../lib/volumes';
 import { breakGlassKey } from '../lib/breakGlass';
 
 const NO_WORKLOADS: WorkloadSummary[] = [];
 
-type Tab = 'workloads' | 'events' | 'traffic';
+type Tab = 'workloads' | 'events' | 'volumes' | 'traffic';
 
-/** The events and traffic of the whole namespace need logs on all of it. */
+/** The events (logs), volumes and traffic (view) of the whole namespace need the action on all of it. */
 const denied = (err: unknown) => err instanceof ApiError && err.status === 403;
 
 export function NamespacePage() {
@@ -52,25 +54,29 @@ export function NamespacePage() {
   useSetShellCtx(environment ? cluster : undefined, environment);
   const [sp] = useSearchParams();
   const want = sp.get('tab');
-  const tab: Tab = want === 'events' || want === 'traffic' ? want : 'workloads';
-  // Events and traffic can be large: each is fetched the first time its tab
+  const tab: Tab = want === 'events' || want === 'volumes' || want === 'traffic' ? want : 'workloads';
+  // Events, volumes and traffic can be large: each is fetched the first time its tab
   // is opened (per namespace) and kept when switching tabs; Refresh reloads.
   const key = `${cluster}/${ns}`;
   const [opened, setOpened] = useState({ key, tabs: [tab] });
   if (opened.key !== key) setOpened({ key, tabs: [tab] });
   else if (!opened.tabs.includes(tab)) setOpened({ key, tabs: [...opened.tabs, tab] });
   const events = useApi(() => api.namespaceEvents(cluster, ns), [cluster, ns, breakGlassKey(me)], { enabled: opened.tabs.includes('events') });
+  const volumes = useApi(() => api.namespaceVolumes(cluster, ns), [cluster, ns, breakGlassKey(me)], { enabled: opened.tabs.includes('volumes') });
   const traffic = useApi(() => api.namespaceTraffic(cluster, ns), [cluster, ns, breakGlassKey(me)], { enabled: opened.tabs.includes('traffic') });
   const live = useLive({ cluster, namespace: ns }, (changes) => {
     const all = changes.length === 0;
     if (all || changes.some((c) => c.kind && c.type !== 'event')) list.reload();
     if (all || changes.some((c) => !c.kind && c.type !== 'event')) others.reload();
     if (opened.tabs.includes('events') && (all || changes.some((c) => c.type === 'event' || c.type === 'pod_restarted'))) events.reload();
+    // New and removed pods change what mounts each PVC.
+    if (opened.tabs.includes('volumes') && (all || changes.some((c) => c.type === 'pod_added' || c.type === 'pod_removed'))) volumes.reload();
   });
   // Pods no workload owns: listed only with logs on the whole namespace (else empty).
   const others = useApi(() => api.otherPods(cluster, ns), [cluster, ns, breakGlassKey(me)], { poll: live ? undefined : 15_000 });
   const warnings = events.data?.filter((e) => e.type === 'Warning').length ?? 0;
   const problems = traffic.data?.nodes.filter((n) => n.problem).length ?? 0;
+  const volProblems = volumes.data?.filter((c) => claimProblem(c)).length ?? 0;
 
   const all = list.data ?? NO_WORKLOADS;
   const kinds = [...new Set(all.map((w) => w.kind))].sort();
@@ -96,12 +102,15 @@ export function NamespacePage() {
         <TabLink id="events" tab={tab}>
           Events {warnings > 0 && <span className="c bad" title={`${warnings} warning${warnings === 1 ? '' : 's'}`}><Bump value={warnings} /></span>}
         </TabLink>
+        <TabLink id="volumes" tab={tab}>
+          Volumes {volProblems > 0 && <span className="c bad" title={`${volProblems} PVC${volProblems === 1 ? '' : 's'} keep pods from starting`}>{volProblems}</span>}
+        </TabLink>
         <TabLink id="traffic" tab={tab}>
           Traffic {problems > 0 && <span className="c bad" title={`${problems} problem${problems === 1 ? '' : 's'}`}>{problems}</span>}
         </TabLink>
       </div>
 
-      {tab === 'events' ? <NamespaceEvents events={events} scope={key} /> : tab === 'traffic' ? <NamespaceTraffic traffic={traffic} cluster={cluster} ns={ns} /> : (
+      {tab === 'events' ? <NamespaceEvents events={events} scope={key} /> : tab === 'volumes' ? <NamespaceVolumes volumes={volumes} cluster={cluster} ns={ns} pinned={sp.get('claim')} /> : tab === 'traffic' ? <NamespaceTraffic traffic={traffic} cluster={cluster} ns={ns} /> : (
         <>
           <ArgoApps cluster={cluster} ns={ns} />
 
@@ -132,7 +141,7 @@ export function NamespacePage() {
                           <td><Link className="mono" to={workloadUrl(loc)}><b style={{ fontWeight: 500 }}>{w.name}</b></Link></td>
                           <td><KindTag kind={w.kind} /></td>
                           <td className={w.kind === 'CronJob' ? undefined : 'mono muted'}>{w.kind === 'CronJob' ? <CronStatus w={w} cron={crons.data?.find((c) => c.name === w.name)} now={now} /> : <><Bump value={`${w.ready}/${w.desired}`} /> ready</>}</td>
-                          <td><ActionChips actions={(Object.keys(w.access) as WorkloadAction[]).filter((a) => w.access[a].allowed)} /></td>
+                          <td><ActionChips actions={usableActions((Object.keys(w.access) as WorkloadAction[]).filter((a) => w.access[a].allowed))} /></td>
                           <td style={{ textAlign: 'right' }}>
                             <div className="row" style={{ justifyContent: 'flex-end', gap: 4 }}>
                               {/* Only for users with a run-job grant; a closed window shows why. */}
@@ -348,6 +357,32 @@ function NamespaceTraffic({ traffic, cluster, ns }: { traffic: ApiState<TrafficG
 }
 
 /**
+ * The namespace's PVCs, what uses them and their storage classes. Each pod's
+ * PVCs are also on its workload's page.
+ */
+function NamespaceVolumes({ volumes, cluster, ns, pinned }: { volumes: ApiState<NamespaceClaim[]>; cluster: string; ns: string; pinned: string | null }) {
+  if (denied(volumes.error)) return <WholeNamespaceOnly what="The volumes of the whole namespace" rest="Each pod's PVCs are on its workload's page." />;
+  if (volumes.error && !volumesUnavailable(volumes.error)) return <ErrorBanner error={volumes.error} onRetry={volumes.reload} />;
+  const claims = volumes.data;
+  const problems = claims?.filter((c) => claimProblem(c)).length ?? 0;
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  return (
+    <div className="card">
+      <div className="hd">
+        Volumes
+        {claims && <small>· {plural(claims.length, 'PVC')}{problems > 0 && <> · <span style={{ color: 'var(--red)' }}>{plural(problems, 'problem')}</span></>}</small>}
+        <span className="grow" />
+        <button type="button" className="btn ghost sm" onClick={volumes.reload} disabled={volumes.loading}>Refresh</button>
+      </div>
+      {volumesUnavailable(volumes.error) ? <div className="empty">{VOLUMES_UNAVAILABLE_TEXT}</div>
+        : !claims ? <Skeleton rows={2} />
+          : claims.length === 0 ? <div className="empty">No PVCs in this namespace.</div>
+            : <StorageFlow claims={claims} cluster={cluster} ns={ns} pinned={pinned} />}
+    </div>
+  );
+}
+
+/**
  * Recent Kubernetes events of the whole namespace, warnings only by default.
  * The events of a single workload are on its own page.
  */
@@ -380,10 +415,10 @@ function NamespaceEvents({ events, scope }: { events: ApiState<K8sEvent[]>; scop
   );
 }
 
-function WholeNamespaceOnly({ what }: { what: string }) {
+function WholeNamespaceOnly({ what, rest = "Each workload's events are on its own page." }: { what: string; rest?: string }) {
   return (
     <div className="card">
-      <Empty>{what} needs access to the whole namespace; your grants cover single workloads. Each workload's events are on its own page.</Empty>
+      <Empty>{what} needs access to the whole namespace; your grants cover single workloads. {rest}</Empty>
     </div>
   );
 }

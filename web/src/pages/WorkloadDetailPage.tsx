@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, kindFromSegment } from '../api';
-import type { K8sEvent, LiveChange, Pod, WorkloadDetail } from '../api';
+import type { K8sEvent, LiveChange, Pod, VolumeClaim, WorkloadDetail } from '../api';
 import { AccessHints } from '../components/AccessHints';
 import { ActionButton } from '../components/ActionButton';
 import { BreakGlassMark, EnvBadge, JobStatusChip, KindTag, PhaseChip } from '../components/Badges';
 import { Bump } from '../components/Bump';
-import { CronJobsPanel, ResultStrip, ScheduleText } from '../components/CronJobsPanel';
+import { ResultStrip, ScheduleText } from '../components/CronJobsPanel';
 import { ErrorBanner, Loading } from '../components/Feedback';
 import { JobsTable } from '../components/JobsTable';
 import { Icon } from '../components/Icon';
@@ -21,11 +21,12 @@ import { useApi } from '../hooks/useApi';
 import { useCronJobs } from '../hooks/useCronJobs';
 import { useNow } from '../hooks/useNow';
 import { closesSoonLabel, explainDecision } from '../lib/decision';
-import { execUrl, logsUrl, namespaceUrl } from '../lib/routes';
+import { execUrl, logsUrl, namespaceUrl, namespaceVolumesUrl } from '../lib/routes';
 import { jobRows } from '../lib/jobs';
 import { fmtAge, fmtDateTime, fmtRelative } from '../lib/time';
 import { ARGO_UI } from '../lib/features';
 import { breakGlassKey } from '../lib/breakGlass';
+import { VOLUMES_UNAVAILABLE_TEXT, claimProblem, claimTone, volumesUnavailable } from '../lib/volumes';
 
 function Stat({ label, children, mono, small }: { label: string; children: React.ReactNode; mono?: boolean; small?: boolean }) {
   return (
@@ -46,7 +47,7 @@ export function WorkloadDetailPage() {
   const kind = kindFromSegment(kindSeg);
   const [sp] = useSearchParams();
   // A CronJob has no Pods tab: it opens on its job history.
-  const tab = sp.get('tab') === 'events' ? 'events' : sp.get('tab') === 'cronjobs' || kind === 'CronJob' ? 'cronjobs' : 'pods';
+  const tab = sp.get('tab') === 'events' ? 'events' : kind === 'CronJob' ? 'cronjobs' : 'pods';
   const { me, usesGrants } = useAuth();
   const now = useNow(30000);
   const ref = { cluster, namespace: ns, kind, name };
@@ -56,6 +57,7 @@ export function WorkloadDetailPage() {
     if (all || changes.some(podChange)) {
       wl.reload();
       pods.reload();
+      volumes.reload();
     }
     if (all || changes.some(eventChange)) events.reload();
   });
@@ -70,8 +72,11 @@ export function WorkloadDetailPage() {
 
   const d = wl.data;
   const logsOk = !!d?.access.logs.allowed;
-  const pods = useApi(() => api.pods(ref), [cluster, ns, kind, name, logsOk, breakGlassKey(me)], { enabled: logsOk && kind !== 'CronJob' && tab !== 'cronjobs', poll: live ? 60000 : 10000 });
+  const viewOk = !!d?.access.view.allowed;
+  const pods = useApi(() => api.pods(ref), [cluster, ns, kind, name, viewOk, breakGlassKey(me)], { enabled: viewOk && kind !== 'CronJob' && tab !== 'cronjobs', poll: live ? 60000 : 10000 });
   const events = useApi(() => api.events(ref), [cluster, ns, kind, name, logsOk], { enabled: logsOk });
+  const volOk = viewOk && !!d?.volumeClaims;
+  const volumes = useApi(() => api.volumes(ref), [cluster, ns, kind, name, volOk, breakGlassKey(me)], { enabled: volOk, poll: live ? 60000 : 30000 });
   const [sel, setSel] = useState<string | null>(null);
 
   const podList = pods.data ?? NO_PODS;
@@ -151,35 +156,38 @@ export function WorkloadDetailPage() {
             {!isCron && <Link role="tab" aria-selected={tab === 'pods'} className={tab === 'pods' ? 'on' : undefined} to="?tab=pods" replace>Pods {pods.data && <span className="c"><Bump value={podList.length} /></span>}</Link>}
             {isCron && <Link role="tab" aria-selected={tab === 'cronjobs'} className={tab === 'cronjobs' ? 'on' : undefined} to="?tab=cronjobs" replace>Job history {cj && <span className="c"><Bump value={cj.recentJobs.length} /></span>}</Link>}
             <Link role="tab" aria-selected={tab === 'events'} className={tab === 'events' ? 'on' : undefined} to="?tab=events" replace>Events</Link>
-            {!isCron && d.cronJobCount > 0 && <Link role="tab" aria-selected={tab === 'cronjobs'} className={tab === 'cronjobs' ? 'on' : undefined} to="?tab=cronjobs" replace>CronJobs <span className="c">{d.cronJobCount}</span></Link>}
           </div>
-          {tab === 'cronjobs' && isCron ? (
+          {tab === 'cronjobs' ? (
             <div style={{ paddingTop: 12 }}>
               {cron.error ? <ErrorBanner error={cron.error} onRetry={cron.reload} />
                 : !cron.data ? <Loading what="jobs" />
                   : !cj ? <div className="card"><div className="empty">This CronJob was not found.</div></div>
                     : <JobsTable cluster={cluster} namespace={ns} jobs={jobRows([cj])} highlight={sp.get('job')} />}
             </div>
-          ) : tab === 'cronjobs' ? (
-            <div style={{ paddingTop: 12 }}><CronJobsPanel cluster={cluster} namespace={ns} /></div>
-          ) : !logsOk ? (
+          ) : tab === 'events' ? !logsOk ? (
             <div className="card" style={{ borderTop: 0, borderRadius: '0 0 8px 8px' }}>
               <div className="empty">
-                {explainDecision(d.access.logs, { action: 'logs', target: d.name, canBreakGlass: usesGrants })?.text ?? 'Pods are not available.'}
+                {explainDecision(d.access.logs, { action: 'logs', target: d.name, canBreakGlass: usesGrants })?.text ?? 'Events need logs access.'}
               </div>
             </div>
-          ) : tab === 'events' ? (
+          ) : (
             <EventsTable events={events.data} error={events.error} loading={events.loading} now={now} reload={events.reload} scope={`${cluster}/${ns}/${kind}/${name}`} />
+          ) : !viewOk ? (
+            <div className="card" style={{ borderTop: 0, borderRadius: '0 0 8px 8px' }}>
+              <div className="empty">
+                {explainDecision(d.access.view, { action: 'view', target: d.name, canBreakGlass: usesGrants })?.text ?? 'Pods are not available.'}
+              </div>
+            </div>
           ) : (
             <PodsTable
               pods={pods.data} loading={pods.loading && !pods.data} error={pods.error} reload={pods.reload} now={now} selected={selected?.name ?? null}
-              onSelect={setSel} onDelete={setDeletePod} wl={d}
+              onSelect={setSel} onDelete={setDeletePod} wl={d} claims={volumes.data}
             />
           )}
         </div>
 
         {tab === 'pods' && selected && (
-          <PodPanel pod={selected} events={events.data ?? []} wl={d} now={now} onClose={() => setSel('')} onDelete={setDeletePod} />
+          <PodPanel pod={selected} events={events.data ?? []} claims={volumes.data} claimsError={volumes.error} wl={d} now={now} onClose={() => setSel('')} onDelete={setDeletePod} />
         )}
       </div>
       {running && (
@@ -200,8 +208,9 @@ export function WorkloadDetailPage() {
   );
 }
 
-function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDelete, wl }: {
+function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDelete, wl, claims }: {
   pods: Pod[] | undefined; loading: boolean; error: unknown; reload: () => void; now: number; selected: string | null; onSelect: (n: string) => void; onDelete: (n: string) => void; wl: WorkloadDetail;
+  claims: VolumeClaim[] | undefined;
 }) {
   const { debugEnabled } = useAuth().me.settings;
   const rows = useAnimatedList(pods, (p) => p.name, (p) => `${p.phase}|${p.ready}|${p.restarts}|${p.lastTermination}`, `${wl.cluster}/${wl.namespace}/${wl.kind}/${wl.name}`);
@@ -212,9 +221,9 @@ function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDe
     <div className="card" style={{ borderTop: 0, borderRadius: '0 0 8px 8px' }}>
       <div className="tbl-wrap">
         <table className="tbl nowrap">
-          <thead><tr><th>Pod</th><th>Phase</th><th>Ready</th><th>Restarts</th><th>Age</th><th>Node</th><th>Last termination</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
+          <thead><tr><th>Pod</th><th>Phase</th><th>Ready</th><th>Restarts</th><th>Age</th><th>Node</th>{wl.volumeClaims && <th>PVCs</th>}<th>Last termination</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
           <tbody>
-            {rows.length === 0 && <tr><td colSpan={8} className="empty">No pods.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={wl.volumeClaims ? 9 : 8} className="empty">No pods.</td></tr>}
             {rows.map(({ item: p, anim }) => (
               <tr key={p.name} className={rowClass(anim, `click${selected === p.name ? ' sel' : ''}`)} onClick={() => onSelect(p.name)}>
                 <td className="mono"><button type="button" className="linklike blue mono" style={{ fontWeight: 400 }} onClick={() => onSelect(p.name)} aria-label={`Details of ${p.name}`}>{p.name}</button></td>
@@ -223,6 +232,7 @@ function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDe
                 <td>{p.restarts > 0 ? <b><Bump value={p.restarts} /></b> : 0}</td>
                 <td>{fmtAge(p.createdAt, now)}</td>
                 <td className="mono">{p.node}</td>
+                {wl.volumeClaims && <td onClick={(e) => e.stopPropagation()}><PodClaims pod={p} claims={claims} wl={wl} /></td>}
                 <td>{p.lastTermination ? <><span className="chip err">{p.lastTermination}</span> <span className="muted">{fmtRelative(p.lastTerminatedAt, now)}</span></> : <span className="muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                   <span className="row" style={{ justifyContent: 'flex-end' }}>
@@ -269,7 +279,34 @@ function EventsTable({ events, error, loading, now, reload, scope }: { events: K
   );
 }
 
-function PodPanel({ pod, events, wl, now, onClose, onDelete }: { pod: Pod; events: K8sEvent[]; wl: WorkloadDetail; now: number; onClose: () => void; onDelete: (n: string) => void }) {
+/**
+ * A PVC's name, linking to it in the namespace's Volumes flow when the user
+ * may see the whole namespace.
+ */
+function ClaimLink({ wl, claim, className, title }: { wl: WorkloadDetail; claim: string; className?: string; title?: string }) {
+  if (!wl.namespaceView) return <span className={className} title={title}><span className="mono">{claim}</span></span>;
+  return <Link className={className} title={title} to={namespaceVolumesUrl(wl.cluster, wl.namespace, claim)}><span className="mono">{claim}</span></Link>;
+}
+
+/** A pod's PVCs with their status once known. */
+function PodClaims({ pod, claims, wl }: { pod: Pod; claims: VolumeClaim[] | undefined; wl: WorkloadDetail }) {
+  if (pod.volumes.length === 0) return <span className="muted">—</span>;
+  return (
+    <span className="row wrap" style={{ gap: 6 }}>
+      {pod.volumes.map((v) => {
+        const c = claims?.find((x) => x.name === v.claim);
+        return (
+          <ClaimLink key={v.name} wl={wl} claim={v.claim}
+            className={`chip${c ? ` ${claimTone(c)}` : ''}`} title={`${v.name}${v.readOnly ? ', read-only' : ''}${c ? ` · ${c.phase}${claimProblem(c) ? `: ${claimProblem(c)}` : ''}` : ''}`} />
+        );
+      })}
+    </span>
+  );
+}
+
+function PodPanel({ pod, events, claims, claimsError, wl, now, onClose, onDelete }: {
+  pod: Pod; events: K8sEvent[]; claims: VolumeClaim[] | undefined; claimsError: unknown; wl: WorkloadDetail; now: number; onClose: () => void; onDelete: (n: string) => void;
+}) {
   const { debugEnabled } = useAuth().me.settings;
   const loc = { cluster: wl.cluster, namespace: wl.namespace, kind: wl.kind, name: wl.name };
   const podEvents = events.filter((e) => e.object.endsWith(pod.name.replace(`${wl.name}-`, '')) || e.object.includes(pod.name)).slice(0, 5);
@@ -302,6 +339,26 @@ function PodPanel({ pod, events, wl, now, onClose, onDelete }: { pod: Pod; event
             </div>
           ))}
         </div>
+        {pod.volumes.length > 0 && (
+          <div className="col" style={{ gap: 8 }}>
+            <span className="lbl">Volumes</span>
+            {volumesUnavailable(claimsError) && <span className="muted">{VOLUMES_UNAVAILABLE_TEXT}</span>}
+            <div className="col" style={{ gap: 0 }}>
+              {pod.volumes.map((v) => {
+                const c = claims?.find((x) => x.name === v.claim);
+                return (
+                  <div key={v.name} className="row" style={{ padding: '6px 0', borderTop: '1px solid var(--ln)' }}>
+                    <span className="mono muted">{v.name}</span>
+                    <ClaimLink wl={wl} claim={v.claim} />
+                    {v.readOnly && <span className="muted">read-only</span>}
+                    <span className="grow" />
+                    {c && <span className={`chip ${claimTone(c)}`} title={claimProblem(c) ?? undefined}>{c.resizing ? 'Resizing' : c.phase}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="col" style={{ gap: 8 }}>
           <span className="lbl">Pod events</span>
           {podEvents.length === 0 && <span className="muted">No recent events.</span>}

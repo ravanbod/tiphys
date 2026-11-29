@@ -16,6 +16,9 @@ import { useBreakGlass } from '../context/breakglass';
 import { useSetShellCtx } from '../context/shell';
 import { useApi } from '../hooks/useApi';
 import { useNow } from '../hooks/useNow';
+import { requestNotifyPermission, useClosingAlert } from '../hooks/useClosingAlert';
+import { applyWarningControl, firstWarning } from '../lib/closingWarnings';
+import type { ClosingWarnings } from '../lib/closingWarnings';
 import { explainDecision } from '../lib/decision';
 import { describeEnd } from '../lib/endReason';
 import type { EndInfo } from '../lib/endReason';
@@ -37,7 +40,7 @@ export function ExecPage() {
   // Debug: the shell runs in a new debug container that shares the chosen container's processes.
   const debug = sp.get('mode') === 'debug' && me.settings.debugEnabled;
   const wl = useApi(() => api.workload(ref), [ref, breakGlassKey(me)]);
-  const podsQ = useApi(() => api.pods(ref), [ref], { enabled: !!wl.data?.access.logs.allowed });
+  const podsQ = useApi(() => api.pods(ref), [ref], { enabled: !!wl.data?.access.view.allowed });
   useSetShellCtx(wl.data ? cluster : undefined, wl.data?.environment);
 
   const pods = podsQ.data ?? [];
@@ -56,7 +59,7 @@ export function ExecPage() {
   // session state
   const [startedAt, setStartedAt] = useState<number>(Date.now());
   const [closesAt, setClosesAt] = useState<string | null>(null);
-  const [warning, setWarning] = useState<{ message: string; closesAt: string } | null>(null);
+  const [warnings, setWarnings] = useState<ClosingWarnings>({});
   const [sessionId, setSessionId] = useState('');
   const [end, setEnd] = useState<EndInfo | null>(null);
   const [endedAt, setEndedAt] = useState<number>(0);
@@ -69,6 +72,9 @@ export function ExecPage() {
   const opened = useRef(false);
   const everReady = useRef(false);
   const now = useNow(1000);
+  const warning = phase === 'session' ? firstWarning(warnings) : null;
+  const warnLeft = warning ? msUntil(warning.closesAt, now) : null;
+  useClosingAlert(warning, warnLeft, 'Exec session');
 
   const closeSocket = useCallback(() => { handle.current?.close(); handle.current = null; }, []);
   useEffect(() => closeSocket, [closeSocket]);
@@ -81,13 +87,14 @@ export function ExecPage() {
   }, [live]);
 
   const connect = () => {
+    requestNotifyPermission();
     setConnectErr(null);
     setConnecting(true);
     opened.current = false;
     everReady.current = false;
     setEnd(null);
     setEndHidden(false);
-    setWarning(null);
+    setWarnings({});
     setAttempt((a) => a + 1);
     setPhase('session');
   };
@@ -106,8 +113,8 @@ export function ExecPage() {
           setLive(true); setConnecting(false);
           setStartedAt(Date.parse(m.startedAt)); setClosesAt(m.closesAt); setSessionId(m.sessionId ?? ''); setBgId(m.breakGlassId);
           term.current?.focus();
-        } else if (m.type === 'warning') setWarning({ message: m.message, closesAt: m.closesAt });
-        else if (m.type === 'closes_at') { setClosesAt(m.closesAt); if (!m.closesAt || (msUntil(m.closesAt, Date.now()) ?? 0) > 5 * 60_000) setWarning(null); }
+        } else if (m.type === 'warning' || m.type === 'warning_cleared') setWarnings((w) => applyWarningControl(w, m, Date.now()));
+        else if (m.type === 'closes_at') { setClosesAt(m.closesAt); setWarnings((w) => applyWarningControl(w, m, Date.now())); }
         else if (m.type === 'end') {
           ended = true;
           if (!everReady.current) { backToConnect(m.message || describeEnd(m.reason).detail); void refreshDecision(); return; }
@@ -164,7 +171,6 @@ export function ExecPage() {
   }
 
   const left = closesAt ? msUntil(closesAt, now) : null;
-  const warnLeft = warning ? msUntil(warning.closesAt, now) : null;
   const ended = phase === 'ended';
   const elapsed = (ended ? endedAt : now) - startedAt;
 

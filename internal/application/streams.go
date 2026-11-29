@@ -30,6 +30,7 @@ const (
 	EndRecordingFailed   EndReason = "recording_failed"
 	EndClusterError      EndReason = "cluster_error"
 	EndPortalRestart     EndReason = "portal_restart"
+	EndAbandoned         EndReason = "abandoned" // open in the database but held by no portal process
 	EndDenied            EndReason = "denied"
 )
 
@@ -64,7 +65,7 @@ type StreamSpec struct {
 
 // StreamControl is a message for the client of a stream.
 type StreamControl struct {
-	Type     string // "warning" or "closes_at"
+	Type     string // "warning", "warning_cleared" (Reason only) or "closes_at"
 	ClosesAt *time.Time
 	Reason   string
 	Message  string
@@ -85,10 +86,12 @@ type Stream struct {
 
 	mu           sync.Mutex
 	closesAt     *time.Time
-	deadline     *time.Time // closesAt or max duration, whichever is first
+	shutdownAt   *time.Time // set when the portal is shutting down
+	deadline     *time.Time // closesAt, max duration or shutdown, whichever is first
 	deadlineWhy  string
 	warnedFor    *time.Time
 	lastActivity time.Time
+	idleWarned   bool
 	reason       EndReason
 	closed       bool
 }
@@ -96,11 +99,17 @@ type Stream struct {
 // Context is cancelled when the stream must end.
 func (s *Stream) Context() context.Context { return s.ctx }
 
-// Touch records activity, resetting the idle timer.
+// Touch records activity, resetting the idle timer and withdrawing an idle
+// warning.
 func (s *Stream) Touch() {
 	s.mu.Lock()
 	s.lastActivity = s.mgr.clock.Now()
+	cleared := s.idleWarned
+	s.idleWarned = false
 	s.mu.Unlock()
+	if cleared {
+		s.send(StreamControl{Type: "warning_cleared", Reason: string(EndIdleTimeout)})
+	}
 }
 
 // ClosesAt is the decision's closes_at as last evaluated.
@@ -141,8 +150,9 @@ func (s *Stream) send(c StreamControl) {
 
 // StreamManager keeps the open streams and ends them when the decision that
 // allowed them no longer holds. It re-evaluates every StreamEvalInterval and
-// whenever policy changes, enforces closes_at, idle timeout and maximum
-// duration, and warns clients ClosingWarningLead before a deadline.
+// whenever policy changes, enforces closes_at, idle timeout, maximum
+// duration and the shutdown deadline, and warns clients ClosingWarningLead
+// before a deadline (idleWarningLead before an idle close).
 type StreamManager struct {
 	access       *AccessService
 	policy       *PolicyService
@@ -150,9 +160,10 @@ type StreamManager struct {
 	clock        Clock
 	logger       *zap.Logger
 
-	mu      sync.Mutex
-	streams map[string]*Stream
-	nextID  uint64
+	mu         sync.Mutex
+	streams    map[string]*Stream
+	nextID     uint64
+	shutdownAt *time.Time
 }
 
 func NewStreamManager(access *AccessService, policy *PolicyService, sessionAlive func(context.Context, string) bool, clock Clock, logger *zap.Logger) *StreamManager {
@@ -175,7 +186,7 @@ func (m *StreamManager) Open(parent context.Context, spec StreamSpec, d domain.D
 	}
 	s := &Stream{
 		ID: id, key: key, Spec: spec, Started: now, Controls: make(chan StreamControl, 8),
-		ctx: ctx, cancel: cancel, mgr: m, lastActivity: now,
+		ctx: ctx, cancel: cancel, mgr: m, lastActivity: now, shutdownAt: m.shutdownAt,
 	}
 	s.setClosesAt(d.ClosesAt, now)
 	m.streams[key] = s
@@ -197,19 +208,44 @@ func (s *Stream) setClosesAt(closes *time.Time, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closesAt = closes
+	s.updateDeadline()
+}
+
+// updateDeadline picks the first of closes_at, max duration and shutdown.
+// The caller holds s.mu.
+func (s *Stream) updateDeadline() {
 	s.deadline, s.deadlineWhy = nil, ""
-	if closes != nil {
-		d := *closes
-		s.deadline, s.deadlineWhy = &d, ""
+	pick := func(t time.Time, why string) {
+		if s.deadline == nil || t.Before(*s.deadline) {
+			s.deadline, s.deadlineWhy = &t, why
+		}
+	}
+	if s.closesAt != nil {
+		pick(*s.closesAt, "")
 	}
 	if s.Spec.MaxDuration > 0 {
-		max := s.Started.Add(s.Spec.MaxDuration)
-		if s.deadline == nil || max.Before(*s.deadline) {
-			s.deadline, s.deadlineWhy = &max, string(EndMaxDuration)
-		}
+		pick(s.Started.Add(s.Spec.MaxDuration), string(EndMaxDuration))
+	}
+	if s.shutdownAt != nil {
+		pick(*s.shutdownAt, string(EndPortalRestart))
 	}
 	if s.warnedFor != nil && (s.deadline == nil || !s.deadline.Equal(*s.warnedFor)) {
 		s.warnedFor = nil
+	}
+}
+
+// BeginShutdown makes at the deadline of every open stream and of streams
+// opened from now on (reason portal_restart); clients are warned as for any
+// deadline and cannot postpone it.
+func (m *StreamManager) BeginShutdown(at time.Time) {
+	m.mu.Lock()
+	m.shutdownAt = &at
+	m.mu.Unlock()
+	for _, s := range m.snapshot() {
+		s.mu.Lock()
+		s.shutdownAt = &at
+		s.updateDeadline()
+		s.mu.Unlock()
 	}
 }
 
@@ -257,6 +293,13 @@ func (m *StreamManager) terminateWhere(pred func(*Stream) bool, reason EndReason
 // CloseAll ends every stream, e.g. at shutdown.
 func (m *StreamManager) CloseAll(reason EndReason) {
 	m.terminateWhere(func(*Stream) bool { return true }, reason)
+}
+
+// Len is the number of open streams.
+func (m *StreamManager) Len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.streams)
 }
 
 // Counts returns the number of open streams per kind.
@@ -307,18 +350,35 @@ func (m *StreamManager) Run(ctx context.Context) {
 	}
 }
 
-// enforceDeadlines applies idle timeout, maximum duration, closes_at and the
-// closing warning; it makes no database calls.
+// idleWarningLead is how long before an idle close the client is warned:
+// ClosingWarningLead, or half the idle timeout when that is shorter.
+func idleWarningLead(timeout time.Duration) time.Duration {
+	return min(ClosingWarningLead, timeout/2)
+}
+
+// enforceDeadlines applies idle timeout, maximum duration, closes_at, the
+// shutdown deadline and the closing warnings; it makes no database calls.
 func (m *StreamManager) enforceDeadlines(now time.Time) {
 	for _, s := range m.snapshot() {
 		s.mu.Lock()
-		idle := s.Spec.IdleTimeout > 0 && now.Sub(s.lastActivity) >= s.Spec.IdleTimeout
+		idleAt := s.lastActivity.Add(s.Spec.IdleTimeout)
+		idle := s.Spec.IdleTimeout > 0 && !now.Before(idleAt)
+		warnIdle := s.Spec.IdleTimeout > 0 && !s.idleWarned && idleAt.Sub(now) <= idleWarningLead(s.Spec.IdleTimeout)
+		if warnIdle {
+			s.idleWarned = true
+		}
 		deadline, why, warned := s.deadline, s.deadlineWhy, s.warnedFor
 		s.mu.Unlock()
 
 		if idle {
 			s.Close(EndIdleTimeout)
 			continue
+		}
+		if warnIdle {
+			s.send(StreamControl{
+				Type: "warning", ClosesAt: &idleAt, Reason: string(EndIdleTimeout),
+				Message: warningMessage(EndIdleTimeout),
+			})
 		}
 		if deadline == nil {
 			continue
@@ -371,6 +431,10 @@ func warningMessage(r EndReason) string {
 		return "Break-glass ends soon; the session will be ended."
 	case EndMaxDuration:
 		return "The maximum session length is reached soon; the session will be ended."
+	case EndPortalRestart:
+		return "The portal is restarting; the session will be ended."
+	case EndIdleTimeout:
+		return "There has been no input for a while; the session will be closed as idle."
 	}
 	return "Access ends soon; the session will be ended."
 }

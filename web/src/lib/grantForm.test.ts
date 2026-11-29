@@ -49,6 +49,7 @@ describe('grant form', () => {
   it('phrases actions', () => {
     expect(actionPhrase(['exec', 'logs'])).toBe('read logs and exec');
     expect(actionPhrase(['logs', 'exec', 'restart'])).toBe('read logs, exec and restart');
+    expect(actionPhrase(['view'])).toBe('see workloads and traffic');
     expect(actionPhrase([])).toBe('…');
   });
 });

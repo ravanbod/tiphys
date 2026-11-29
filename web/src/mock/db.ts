@@ -205,6 +205,7 @@ function seed(): Db {
     g(8, { kind: 'team', id: 2, name: 'Search' }, { kind: 'namespace', cluster: 'prod-2', namespace: 'search-indexer' }, ['logs', 'exec'], null, ''),
     g(9, { kind: 'user', id: 1, name: 'Sara Moradi' }, { kind: 'namespace', cluster: 'prod-1', namespace: 'notifications-api' }, ['logs'], now + 1 * DAY, 'Approved request'),
     g(10, { kind: 'team', id: 1, name: 'Payments' }, { kind: 'workloads', cluster: 'prod-1', namespace: 'payments-api', workloads: [{ kind: 'Deployment', name: 'payments-api' }, { kind: 'Deployment', name: 'payments-gateway' }] }, ['logs', 'exec'], now + 41 * DAY, 'Release freeze coverage'),
+    g(11, { kind: 'user', id: 1, name: 'Sara Moradi' }, { kind: 'namespace', cluster: 'staging-1', namespace: 'search-indexer' }, ['view'], null, 'Following the search rollout'),
   ];
   // Sara's expired direct grant (design: namespace payments-api on prod-1, exec, expired)
   grants.push(g(11, { kind: 'user', id: 1, name: 'Sara Moradi' }, { kind: 'namespace', cluster: 'prod-1', namespace: 'payments-worker' }, ['exec'], now - 8 * DAY, ''));

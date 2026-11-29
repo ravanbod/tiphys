@@ -266,8 +266,9 @@ type workloadDetailDTO struct {
 	Images        []string `json:"images"`
 	CreatedAt     string   `json:"createdAt"`
 	LastRolloutAt *string  `json:"lastRolloutAt"`
-	CronJobCount  int      `json:"cronJobCount"`
 	PodDelete     bool     `json:"podDelete"`
+	VolumeClaims  bool     `json:"volumeClaims"`
+	NamespaceView bool     `json:"namespaceView"`
 }
 
 func toWorkloadDetail(v application.WorkloadDetailView) workloadDetailDTO {
@@ -277,7 +278,8 @@ func toWorkloadDetail(v application.WorkloadDetailView) workloadDetailDTO {
 	}
 	return workloadDetailDTO{workloadDTO: toWorkload(v.WorkloadView), ArgoApp: strPtr(v.ArgoApp), Strategy: v.Info.Strategy,
 		Updated: v.Info.Updated, Available: v.Info.Available, Images: images, CreatedAt: tstr(v.Info.CreatedAt),
-		LastRolloutAt: timeStr(v.Info.LastRolloutAt), CronJobCount: v.CronJobCount, PodDelete: v.PodDelete}
+		LastRolloutAt: timeStr(v.Info.LastRolloutAt), PodDelete: v.PodDelete, VolumeClaims: v.Info.UsesVolumeClaims,
+		NamespaceView: v.NamespaceView}
 }
 
 type containerDTO struct {
@@ -308,6 +310,50 @@ type podDTO struct {
 	LastTerminatedAt *string        `json:"lastTerminatedAt"`
 	Job              *string        `json:"job"`
 	Containers       []containerDTO `json:"containers"`
+	Volumes          []podVolumeDTO `json:"volumes"`
+}
+
+type podVolumeDTO struct {
+	Name     string `json:"name"`
+	Claim    string `json:"claim"`
+	ReadOnly bool   `json:"readOnly"`
+}
+
+type volumeMountDTO struct {
+	Pod      string `json:"pod"`
+	Volume   string `json:"volume"`
+	ReadOnly bool   `json:"readOnly"`
+}
+
+type volumeClaimDTO struct {
+	Name         string           `json:"name"`
+	Phase        string           `json:"phase"`
+	Requested    *string          `json:"requested"`
+	Capacity     *string          `json:"capacity"`
+	AccessModes  []string         `json:"accessModes"`
+	StorageClass *string          `json:"storageClass"`
+	VolumeMode   *string          `json:"volumeMode"`
+	Resizing     bool             `json:"resizing"`
+	MountedBy    []volumeMountDTO `json:"mountedBy"`
+	CreatedAt    *string          `json:"createdAt"`
+}
+
+func toVolumeClaim(v application.VolumeClaimInfo) volumeClaimDTO {
+	modes := v.AccessModes
+	if modes == nil {
+		modes = []string{}
+	}
+	mounts := make([]volumeMountDTO, len(v.MountedBy))
+	for i, m := range v.MountedBy {
+		mounts[i] = volumeMountDTO{Pod: m.Pod, Volume: m.Volume, ReadOnly: m.ReadOnly}
+	}
+	var created *string
+	if !v.CreatedAt.IsZero() {
+		s := tstr(v.CreatedAt)
+		created = &s
+	}
+	return volumeClaimDTO{Name: v.Name, Phase: v.Phase, Requested: strPtr(v.Requested), Capacity: strPtr(v.Capacity), AccessModes: modes,
+		StorageClass: strPtr(v.StorageClass), VolumeMode: strPtr(v.VolumeMode), Resizing: v.Resizing, MountedBy: mounts, CreatedAt: created}
 }
 
 func toPod(p application.PodInfo) podDTO {
@@ -317,9 +363,13 @@ func toPod(p application.PodInfo) podDTO {
 			RestartCount: c.RestartCount, LastState: strPtr(c.LastState), LastReason: strPtr(c.LastReason), LastExitCode: c.LastExitCode, ExitCode: c.ExitCode,
 			LastStartedAt: timeStr(c.LastStarted), LastFinished: timeStr(c.LastFinished), MemoryLimit: strPtr(c.MemoryLimit), Init: c.Init}
 	}
+	vols := make([]podVolumeDTO, len(p.Volumes))
+	for i, v := range p.Volumes {
+		vols[i] = podVolumeDTO{Name: v.Name, Claim: v.Claim, ReadOnly: v.ReadOnly}
+	}
 	return podDTO{Name: p.Name, Phase: p.Phase, Ready: fmt.Sprintf("%d/%d", p.ReadyCount, p.TotalCount), Restarts: p.Restarts,
 		Node: p.Node, CreatedAt: tstr(p.CreatedAt), LastTermination: strPtr(p.LastTermination),
-		LastTerminatedAt: timeStr(p.LastTerminatedAt), Job: strPtr(p.Job), Containers: cs}
+		LastTerminatedAt: timeStr(p.LastTerminatedAt), Job: strPtr(p.Job), Containers: cs, Volumes: vols}
 }
 
 type podOwnerDTO struct {
@@ -337,6 +387,35 @@ func toOtherPod(p application.OtherPod) otherPodDTO {
 	out := otherPodDTO{podDTO: toPod(p.PodInfo)}
 	if o := p.Owner; o != nil {
 		out.Owner = &podOwnerDTO{Group: o.Group, Kind: o.Kind, Name: o.Name}
+	}
+	return out
+}
+
+type claimOwnerDTO struct {
+	Workload *workloadRefDTO `json:"workload"`
+	Other    *podOwnerDTO    `json:"other"`
+	Pods     []string        `json:"pods"`
+}
+
+type namespaceClaimDTO struct {
+	volumeClaimDTO
+	Owners []claimOwnerDTO `json:"owners"`
+}
+
+func toNamespaceClaim(v application.NamespaceClaim) namespaceClaimDTO {
+	out := namespaceClaimDTO{volumeClaimDTO: toVolumeClaim(v.VolumeClaimInfo), Owners: make([]claimOwnerDTO, len(v.Owners))}
+	for i, o := range v.Owners {
+		d := claimOwnerDTO{Pods: o.Pods}
+		if d.Pods == nil {
+			d.Pods = []string{}
+		}
+		if w := o.Workload; w != nil {
+			d.Workload = &workloadRefDTO{Kind: w.Kind, Name: w.Name}
+		}
+		if po := o.Other; po != nil {
+			d.Other = &podOwnerDTO{Group: po.Group, Kind: po.Kind, Name: po.Name}
+		}
+		out.Owners[i] = d
 	}
 	return out
 }

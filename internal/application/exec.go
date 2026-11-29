@@ -318,7 +318,12 @@ func (s *ExecService) Open(ctx context.Context, p Principal, req ExecRequest) (*
 		Pod: req.Pod, Container: req.Container, Shell: req.Shell, DebugContainer: debugContainer, WorkloadKind: req.Workload.Kind, WorkloadName: req.Workload.Name,
 		Environment: d.Environment, BreakGlassID: d.BreakGlassID, StartedAt: now, RecordingKey: prefix,
 	}
-	if err := s.store.Repos().ExecSessions.Create(ctx, sess); err != nil {
+	// A client leaving mid-request must not cancel the insert: it may commit
+	// and still report the cancellation, leaving a row nothing will end.
+	cctx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	err = s.store.Repos().ExecSessions.Create(cctx, sess)
+	cancelCreate()
+	if err != nil {
 		return nil, fmt.Errorf("create exec session: %w", err)
 	}
 
@@ -572,6 +577,17 @@ func (s *ExecService) ActiveByUser() map[int64]int {
 		out[l.session.UserID]++
 	}
 	return out
+}
+
+// LiveIDs returns the ids of the sessions this process holds.
+func (s *ExecService) LiveIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.live))
+	for id := range s.live {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // IsLive reports whether a session is still open.

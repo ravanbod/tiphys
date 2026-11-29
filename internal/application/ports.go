@@ -215,9 +215,9 @@ type ExecSessionRepository interface {
 	// End records the end time, reason and final recording size.
 	End(ctx context.Context, id string, endedAt time.Time, reason string, recordingBytes int64) error
 	List(ctx context.Context, f ExecSessionFilter) ([]domain.ExecSession, error)
-	// EndAbandoned marks sessions with no end time as ended with reason
-	// "portal_restart"; called at startup.
-	EndAbandoned(ctx context.Context, at time.Time) (int64, error)
+	// EndStale marks sessions with no end time that started before
+	// startedBefore, except the given ids, as ended with reason "abandoned".
+	EndStale(ctx context.Context, startedBefore, at time.Time, except []string) (int64, error)
 }
 
 // AuditFilter selects audit events. Zero fields are ignored.
@@ -576,6 +576,9 @@ type WorkloadInfo struct {
 	Suspended         bool   // CronJob only
 	Schedule          string // CronJob only
 	ConcurrencyPolicy string // CronJob only
+	// UsesVolumeClaims: the pod template mounts PVCs or, for a StatefulSet,
+	// it has claim templates.
+	UsesVolumeClaims bool
 }
 
 type ContainerInfo struct {
@@ -607,6 +610,54 @@ type PodInfo struct {
 	LastTerminatedAt *time.Time
 	Job              string // the controlling Job, for a CronJob's pods
 	Containers       []ContainerInfo
+	Volumes          []PodVolume // the pod's PVC-backed volumes
+}
+
+// PodVolume is a pod volume backed by a PVC (a persistentVolumeClaim or a
+// generic ephemeral volume, whose PVC is <pod>-<volume>).
+type PodVolume struct {
+	Name     string
+	Claim    string
+	ReadOnly bool
+}
+
+// VolumeClaimInfo is a PVC a workload's pods use or, for a StatefulSet, one
+// its claim templates made (also when no pod mounts it after a scale-down).
+type VolumeClaimInfo struct {
+	Name         string
+	Phase        string // Bound, Pending, Lost, Terminating; Missing when a pod names a PVC that does not exist
+	Requested    string // e.g. "20Gi"
+	Capacity     string // empty until bound
+	AccessModes  []string
+	StorageClass string
+	VolumeMode   string
+	Resizing     bool // a resize is pending or in progress
+	MountedBy    []VolumeMount
+	CreatedAt    time.Time
+}
+
+// VolumeMount is a pod volume that mounts a PVC.
+type VolumeMount struct {
+	Pod      string
+	Volume   string
+	ReadOnly bool
+}
+
+// NamespaceClaim is one of a namespace's PVCs with what it belongs to.
+type NamespaceClaim struct {
+	VolumeClaimInfo
+	// Owners: the workloads whose pods mount it or, for a StatefulSet, whose
+	// claim templates made it, and the controllers of other pods mounting it.
+	// Empty when nothing uses it.
+	Owners []ClaimOwner
+}
+
+// ClaimOwner is a workload (Workload set) or, for pods no workload owns,
+// their controller (Other set); neither for a bare pod.
+type ClaimOwner struct {
+	Workload *domain.WorkloadRef
+	Other    *PodOwner
+	Pods     []string // its pods that mount the claim; none for a StatefulSet's unmounted claim
 }
 
 // OtherPod is a pod whose owner chain leads to none of the workload kinds,
@@ -782,6 +833,7 @@ var (
 	ErrAutoSyncEnabled      = errors.New("the application syncs automatically, so it cannot be rolled back")
 	ErrDebugUnavailable     = errors.New("debug containers are not enabled on this cluster")
 	ErrPodDeleteUnavailable = errors.New("deleting pods is not set up on this cluster")
+	ErrVolumesUnavailable   = errors.New("reading PVCs is not set up on this cluster")
 )
 
 // DebugError is returned when the cluster refused or could not start a debug
@@ -811,6 +863,13 @@ type ClusterAccess interface {
 	ListWorkloads(ctx context.Context, actor KubeActor, cluster, namespace string) ([]WorkloadInfo, error)
 	GetWorkload(ctx context.Context, actor KubeActor, w KubeWorkloadTarget) (WorkloadInfo, error)
 	ListPods(ctx context.Context, actor KubeActor, w KubeWorkloadTarget) ([]PodInfo, error)
+	// ListVolumeClaims lists the PVCs of the workload's pods (see
+	// VolumeClaimInfo). ErrVolumesUnavailable when the cluster's chart does
+	// not allow reading PVCs.
+	ListVolumeClaims(ctx context.Context, actor KubeActor, w KubeWorkloadTarget) ([]VolumeClaimInfo, error)
+	// NamespaceVolumes lists the namespace's PVCs and what they belong to
+	// (see NamespaceClaim); ErrVolumesUnavailable like ListVolumeClaims.
+	NamespaceVolumes(ctx context.Context, actor KubeActor, cluster, namespace string) ([]NamespaceClaim, error)
 	Events(ctx context.Context, actor KubeActor, w KubeWorkloadTarget) ([]EventInfo, error)
 	// NamespaceEvents returns the newest events of the whole namespace.
 	NamespaceEvents(ctx context.Context, actor KubeActor, cluster, namespace string) ([]EventInfo, error)

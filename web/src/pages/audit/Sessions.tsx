@@ -20,7 +20,14 @@ import '../../styles/auditpages.css';
 const LIMIT = 50;
 const POLL_MS = 10_000;
 
+// Open in the database but not held by the process that answered: it shows
+// no end until it ends elsewhere or the stale-session cleanup closes it.
+function notLive(s: ExecSessionView): boolean {
+  return !s.active && s.endedAt === null;
+}
+
 function elapsedSeconds(s: ExecSessionView, now: number): number | null {
+  if (notLive(s)) return null;
   if (s.durationSeconds !== null && !s.active) return s.durationSeconds;
   const t = Date.parse(s.startedAt);
   return Number.isNaN(t) ? null : Math.max(0, Math.floor((now - t) / 1000));
@@ -33,6 +40,9 @@ function EndCell({ s }: { s: ExecSessionView }) {
         <span className="dot rec" />Open now
       </span>
     );
+  }
+  if (notLive(s)) {
+    return <span className="chip warn" title="This portal process does not hold the session: it is ending on another pod, or it will be closed as lost.">Not live</span>;
   }
   const c = endChip(s.endReason);
   return <span className={`chip${c.tone === 'warn' ? ' warn' : c.tone === 'err' ? ' err' : ''}`}>{c.text}</span>;

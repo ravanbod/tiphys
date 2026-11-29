@@ -204,9 +204,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	admin := application.NewAdminService(store, audit, policy, settings, notify, auth, streams, access, clock, logger)
 	clusters := application.NewClusterService(store, kube, credStore, audit, policy, clock, logger)
 	clusters.SetCredentialsWritable(cfg.ClusterRegistrationFromUI)
-	maintenance := application.NewMaintenanceService(store, retention, requests, settings, audit, clock, logger)
-
-	maintenance.AbandonedSessions(startCtx)
+	maintenance := application.NewMaintenanceService(store, retention, requests, settings, audit, execSvc, clock, logger)
 
 	// ---- background loops ----
 	go audit.Run(rootCtx)
@@ -257,9 +255,19 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	case <-sigCtx.Done():
 	}
 
-	// Graceful stop: end streams so recordings are finalized, wait for them,
-	// then stop the servers and the background loops.
+	// Graceful stop: warn open streams and give them ShutdownDrain (the pod
+	// is already out of the Service, so new sessions start on another one),
+	// end them so recordings are finalized, wait for them, then stop the
+	// servers and the background loops.
 	logger.Info("shutting down")
+	if n := streams.Len(); n > 0 {
+		closeAt := clock.Now().Add(cfg.ShutdownDrain)
+		logger.Info("warning open streams before closing them", zap.Int("streams", n), zap.Duration("drain", cfg.ShutdownDrain))
+		streams.BeginShutdown(closeAt)
+		for streams.Len() > 0 && clock.Now().Before(closeAt.Add(2*time.Second)) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
 	streams.CloseAll(application.EndPortalRestart)
 	deadline := time.Now().Add(20 * time.Second)
 	for execSvc.ActiveCount() > 0 && time.Now().Before(deadline) {

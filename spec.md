@@ -81,7 +81,7 @@ All decisions are made by one pure function in the portal, `Decide(user, target,
 
 ### Concepts
 
-- **Action**: `logs` (includes events and pod status), `exec`, `restart`, `run-job` on workloads; `sync` and `rollback` on a whole Argo CD application (see Whole-application decisions).
+- **Action**: `view` (workloads, their pods and status, CronJobs, live changes and, on a whole namespace, the traffic graph), `logs` (log content, events and other pods), `exec`, `restart`, `run-job` on workloads; `sync` and `rollback` on a whole Argo CD application (see Whole-application decisions). **Every action includes `view`** on the scope its grant covers, so a grant only of `view` is the smallest one.
 - **Target**: cluster + namespace + optional workload (kind, name) + optional pod/container.
 - **Grant**: holder (team or user) + scope + actions + optional `expires_at`.
 - **Team managers**: an admin may name managers for a team (Keycloak users, members or not). A manager adds and removes the team's members, so the people they add receive the team's grants; only admins change the team itself, its grants and its managers. Every change is audited under the manager's name. A manager may also request access for the team; approval grants the team.
@@ -111,7 +111,7 @@ Effective environment of a target, first match wins: namespace override → Argo
 - A rule applies to a request when its scope matches the target or the user's team, and its actions include the action.
 - **Closed** if: any applicable `allow_inside` rules exist and `now` is inside none of them; or `now` is inside any applicable `deny_inside` rule; or today (in the rule's timezone, default Asia/Tehran) is a holiday whose environment list includes the target's environment.
 - Windows that cross midnight (e.g. 22:00–06:00) must work.
-- **Reading logs is never limited by time windows or holidays**: `logs` is always open when a grant covers it, so reading logs never needs break-glass. A rule that lists `logs` has no effect on it, and the UI does not offer `logs` in rules.
+- **Reading is never limited by time windows or holidays**: `view` and `logs` are always open when a grant covers them, so they never need break-glass. A rule that lists `logs` has no effect on it, a rule cannot list `view` (422), and the UI offers neither in rules.
 
 ### Break-glass
 
@@ -142,7 +142,9 @@ Effective environment of a target, first match wins: namespace override → Argo
 
 ### Long-lived streams
 
-Exec sessions and log tails are re-evaluated every 30 seconds and whenever grants, roles, windows, holidays or users change. The portal warns the client 5 minutes before `closes_at` and terminates the stream at `closes_at`, on idle timeout, at max duration, or as soon as a re-evaluation denies.
+Exec sessions and log tails are re-evaluated every 30 seconds and whenever grants, roles, windows, holidays or users change. The portal warns the client 5 minutes before `closes_at`, the max duration or a restart, and 5 minutes (at most half the timeout) before an idle close; it terminates the stream at that deadline or as soon as a re-evaluation denies. Input withdraws an idle warning (`warning_cleared`); nothing else postpones a deadline.
+
+**Portal restart**: on SIGTERM every open stream, and any opened afterwards, is warned (`portal_restart`) and closed `SHUTDOWN_DRAIN_SECONDS` (default 30) later; the pod is already out of the Service, so new sessions start on the new pod. Without open streams the portal stops at once. The exec page shows each warning as a banner with a countdown, in the tab title, and as a desktop notification when the tab is in the background (permission is asked on Connect).
 
 ## Actions
 
@@ -151,11 +153,13 @@ All cluster access goes through the internal `kubeaccess` module (see Cluster co
 | Verb | Action needed | Kubernetes calls made |
 | --- | --- | --- |
 | `ListNamespaces(cluster)` | — (names only, for pickers; protected namespaces left out) | list Namespaces |
-| `ListWorkloads(ns)` | any action on that scope | list Deployments, StatefulSets, DaemonSets, Rollouts, CronJobs |
-| `ListPods(workload)` | `logs` | list Pods, filtered by owner chain |
+| `ListWorkloads(ns)` | `view` (any grant) on that scope | list Deployments, StatefulSets, DaemonSets, Rollouts, CronJobs |
+| `ListPods(workload)` | `view` | list Pods, filtered by owner chain |
+| `ListVolumeClaims(workload)` | `view` | get the workload, list Pods (owner chain), list PersistentVolumeClaims; names matched in memory |
+| `NamespaceVolumes(ns)` | `view` on the whole namespace | list PersistentVolumeClaims, Pods, ReplicaSets, Jobs, StatefulSets; owners resolved in memory |
 | `Events(workload)` | `logs` | list Events for the workload and its pods |
 | `NamespaceEvents(ns)` | `logs` on the whole namespace | list Events of the namespace |
-| `NamespaceTraffic(ns)` | `logs` on the whole namespace | list Ingresses, HTTPRoutes, GRPCRoutes, Services, Pods, ReplicaSets; get the Namespace (waypoint label), the Gateways routes attach to and the waypoints Services use |
+| `NamespaceTraffic(ns)` | `view` on the whole namespace | list Ingresses, HTTPRoutes, GRPCRoutes, Services, Pods, ReplicaSets; get the Namespace (waypoint label), the Gateways routes attach to and the waypoints Services use |
 | `Logs(pod, container, opts)` | `logs` | GET `pods/log` |
 | `ListOtherPods(ns)` | `logs` on the whole namespace | list Pods, ReplicaSets, Jobs; keeps the pods no workload owns |
 | `OtherPodLogs(pod, container, opts)` | `logs` on the whole namespace | GET the pod (and its ReplicaSet or Job), GET `pods/log` |
@@ -173,6 +177,10 @@ Before every verb that names a pod, kubeaccess re-reads the pod and verifies its
 
 Pods whose owner chain leads to no workload kind (an operator's pods such as CloudNativePG instances, owned by its `Cluster`; bare pods; pods of a Job no CronJob owns) are listed per namespace as **Other pods**, grouped by their controller, under the namespace's workloads. Only their logs can be read: restart, delete pod, exec and debug need a workload. They are reached only through the whole namespace: `logs` on a namespace, cluster, environment or Argo project scope; a `workloads` scope never covers them, so the list is empty for it. A log view or download is audited with the pod and no workload; `OtherPodLogs` refuses a workload's pod, which is always read as the workload's. Live changes (phase, readiness, restarts, new and removed pods, their warnings) update the list as they happen.
 
+### Volumes
+
+The namespace page's Volumes tab shows the namespace's PVCs (needs `view` on the whole namespace, like the traffic graph) as a flow: what uses each PVC → the PVCs → their storage classes. A PVC is used by the workloads whose pods mount it, by a StatefulSet whose claim templates made it (also when no pod mounts it after a scale-down) and, for pods of no workload, by their controller (e.g. a CloudNativePG `Cluster`) or the bare pod. Each PVC box shows its status (Bound, Pending, Lost, Terminating, or Missing when a pod names a PVC that does not exist), size (and a resize in progress), access modes and the pods that mount it; the line to it names the pods' volumes. PVCs no pod mounts come last under a "Not mounted" divider. Past five PVCs a group (an owner's, or the unmounted ones) folds behind "+N more"; problems are always shown. The tab counts the PVCs that keep pods from starting. On a workload page every pod lists its PVCs with their status (`ListVolumeClaims`, needs `view` on the workload) in the pods table and its panel; with `view` on the whole namespace each links to the PVC, highlighted in the namespace's flow. PersistentVolumes are not read (cluster-scoped), nor is disk usage. Clusters whose connector chart lacks the `persistentvolumeclaims` rule answer `volumes_unavailable` and the page asks for a chart update.
+
 ### Logs
 
 - Options: `container`, `previous`, `follow`, `tailLines` (100 / 1,000 / 10,000), `sinceSeconds` (300 / 3,600 / 86,400), `timestamps`.
@@ -185,6 +193,8 @@ Pods whose owner chain leads to no workload kind (an operator's pods such as Clo
 - Terminal resize is supported.
 - The portal records the session (see Audit). If recording storage is unavailable when a session starts, the session is **refused**; if it fails mid-session, the session is terminated.
 - Limits: max session length and idle timeout from settings (defaults 2 hours and 30 minutes).
+- Limits apply as they were when the session opened; changing the settings affects only new sessions.
+- Every 5 minutes the portal closes sessions that are still open in the database but held by no portal process and started longer ago than the max session length plus 5 minutes (`abandoned`, shown as "Lost"). Until then the Sessions page shows them as "Not live", without a running duration.
 
 ### Debug
 
@@ -319,6 +329,9 @@ rules:
 - apiGroups: ["gateway.networking.k8s.io"]
   resources: ["gateways"]                         # only the ones routes attach to
   verbs: ["get"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]           # volumes of a namespace and its workloads
+  verbs: ["get", "list"]
 - apiGroups: [""]
   resources: ["namespaces"]                       # names for pickers
   verbs: ["get", "list", "watch"]
@@ -487,7 +500,7 @@ api_tokens       (id, name, description, token_hash UNIQUE,   -- sha256 of the v
 ### Deployment
 
 - The portal runs in the management cluster next to Argo CD, is deployed by Argo CD, and needs network access to every cluster's API server (as Argo CD already has).
-- v1 runs one portal replica; a restart drops live streams (users reconnect). Keep the portal stateless apart from in-flight streams so replicas can be added later. Deploys are rolling, so two pods overlap briefly: the new pod marks exec sessions still running on the old one as ended (`portal_restart`), and in-memory state (operations, live watch, rate limits) is per pod. Migrations must stay compatible with the previous release, which keeps running during them.
+- v1 runs one portal replica; a restart drops live streams (users reconnect). Keep the portal stateless apart from in-flight streams so replicas can be added later. Deploys are rolling, so two pods overlap briefly: the old pod warns and then closes its streams (see Long-lived streams), the new pod leaves their rows alone (only the stale-session cleanup closes rows no process holds), and in-memory state (operations, live watch, rate limits) is per pod. Migrations must stay compatible with the previous release, which keeps running during them.
 - The per-cluster chart contains only: the `tiphys-connector` ServiceAccount and token Secret, the ClusterRoles and bindings, and the admission policies and bindings. No Deployment.
 - Health endpoints and Prometheus metrics on the portal: request counts by verb and result, decision latency, open streams, cluster reachability and privilege-check state.
 

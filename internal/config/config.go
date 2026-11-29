@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 	"go.uber.org/zap/zapcore"
@@ -115,6 +116,10 @@ type Config struct {
 	WebDir string
 
 	RateLimitPerMinute int
+
+	// ShutdownDrain is how long open streams are warned before a shutdown
+	// closes them.
+	ShutdownDrain time.Duration
 }
 
 func Load() (*Config, error) {
@@ -257,6 +262,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.RateLimitPerMinute = n
+	if n, err = intEnv("SHUTDOWN_DRAIN_SECONDS", 30); err != nil {
+		return nil, err
+	}
+	c.ShutdownDrain = time.Duration(n) * time.Second
 	return c, nil
 }
 

@@ -8,7 +8,7 @@ import { requestUrl } from '../lib/requestLink';
 import type { RequestPrefill } from '../lib/requestLink';
 import { breakGlassOn, breakGlassLabel } from '../lib/breakGlass';
 
-const LABEL: Record<Action, string> = { logs: 'Logs', exec: 'Exec', restart: 'Restart', 'run-job': 'Run', sync: 'Sync', rollback: 'Rollback' };
+const LABEL: Record<Action, string> = { view: 'View', logs: 'Logs', exec: 'Exec', restart: 'Restart', 'run-job': 'Run', sync: 'Sync', rollback: 'Rollback' };
 
 /** Visible reasons for every denied action on a workload (so disabled buttons are never a mystery). */
 export function AccessHints({ access, target, actions, request }: {

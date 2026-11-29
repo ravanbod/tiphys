@@ -293,7 +293,7 @@ func TestMigrate(t *testing.T) {
 
 	var version int64
 	must(t, f.owner.QueryRow(f.ctx, `SELECT max(version_id) FROM goose_db_version`).Scan(&version))
-	if version != 13 {
+	if version != 14 {
 		t.Fatalf("version %d", version)
 	}
 	// The app role keeps working after a second migration run.

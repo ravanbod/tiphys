@@ -99,6 +99,8 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 		abort(c, http.StatusConflict, "already_running", "Another operation on this application is already in progress in Argo CD.", nil)
 	case errors.Is(err, application.ErrAutoSyncEnabled):
 		abort(c, http.StatusConflict, "auto_sync_enabled", "This application syncs automatically, so Argo CD neither rolls it back nor syncs it to another revision (but for a dry run). Turn off auto-sync in Git or Argo CD first.", nil)
+	case errors.Is(err, application.ErrVolumesUnavailable):
+		abort(c, http.StatusConflict, "volumes_unavailable", "Reading PVCs is not set up on this cluster: update its tiphys-connector chart.", nil)
 	case errors.Is(err, application.ErrPodDeleteUnavailable):
 		abort(c, http.StatusConflict, "pod_delete_unavailable", "Deleting pods is not set up on this cluster: its connector chart lacks the tiphys-pod-delete-only policy.", nil)
 	case errors.Is(err, application.ErrLastAdmin):

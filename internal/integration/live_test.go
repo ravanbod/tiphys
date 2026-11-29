@@ -102,8 +102,9 @@ func TestLiveChanges(t *testing.T) {
 		t.Fatalf("dev change = %+v", ev)
 	}
 
-	// Restart on one workload only: its pod details are hidden, the other
-	// workload's changes are not sent, rollouts are.
+	// Restart on one workload only (which includes view): its pod changes and
+	// rollouts are sent, its events only as "the workload changed", the other
+	// workload's changes not at all.
 	status, m, _ := admin.do("POST", "/api/v1/admin/grants", map[string]any{
 		"holder": map[string]any{"kind": "user", "id": e.otherID},
 		"scope": map[string]any{"kind": "workloads", "cluster": "prod-1", "namespace": "payments-api",
@@ -117,8 +118,13 @@ func TestLiveChanges(t *testing.T) {
 		t.Fatalf("arash live: %d", status)
 	}
 	e.kube.emit("payments-api", restart(api))
-	if ev := nextSSE(t, arashCh); ev.data["type"] != "workload" || ev.data["name"] != "payments-api" || ev.data["pod"] != nil || ev.data["reason"] != nil {
+	if ev := nextSSE(t, arashCh); ev.data["type"] != "pod_restarted" || ev.data["name"] != "payments-api" || ev.data["reason"] != "OOMKilled" {
 		t.Fatalf("arash restart = %+v", ev)
+	}
+	e.kube.emit("payments-api", application.NamespaceChange{Workload: api, Type: application.ChangeEvent,
+		Event: &application.EventInfo{Type: "Warning", Reason: "BackOff", Message: "secret detail"}})
+	if ev := nextSSE(t, arashCh); ev.data["type"] != "workload" || ev.data["name"] != "payments-api" || ev.data["event"] != nil {
+		t.Fatalf("arash event = %+v", ev)
 	}
 	e.kube.emit("payments-api", restart(worker))
 	e.kube.emit("payments-api", application.NamespaceChange{Workload: api, Type: application.ChangeRolloutStarted,
@@ -135,7 +141,7 @@ func TestLiveChanges(t *testing.T) {
 		t.Fatalf("arash after other pod = %+v", ev)
 	}
 	// dev still sees everything, in order.
-	for _, want := range []string{"pod_restarted", "pod_restarted", "rollout_started", "pod_updated", "rollout_complete"} {
+	for _, want := range []string{"pod_restarted", "event", "pod_restarted", "rollout_started", "pod_updated", "rollout_complete"} {
 		if ev := nextSSE(t, devCh); ev.data["type"] != want {
 			t.Fatalf("dev change = %+v, want %s", ev, want)
 		}

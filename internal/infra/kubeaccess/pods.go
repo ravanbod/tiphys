@@ -167,6 +167,7 @@ func podInfo(p *corev1.Pod) application.PodInfo {
 	}
 	add(p.Status.InitContainerStatuses, p.Spec.InitContainers, true)
 	add(p.Status.ContainerStatuses, p.Spec.Containers, false)
+	info.Volumes = podVolumes(p)
 	return info
 }
 

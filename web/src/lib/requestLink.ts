@@ -10,7 +10,7 @@ export interface RequestPrefill {
   workload?: { kind: WorkloadKind; name: string };
 }
 
-const ACTIONS: Action[] = ['logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
+const ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
 const KINDS: WorkloadKind[] = ['Deployment', 'StatefulSet', 'DaemonSet', 'Rollout', 'CronJob'];
 
 /** The My access page with the request form open, filled with `p` if given. */

@@ -93,6 +93,10 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways"]
     verbs: ["get"]
+  # A workload page's volumes; without it the page says the chart needs an update.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list"]
   # Namespace names only, so the portal can offer them in pickers without Argo CD.
   - apiGroups: [""]
     resources: ["namespaces"]

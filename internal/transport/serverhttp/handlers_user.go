@@ -348,6 +348,23 @@ func (h *Handler) Pods(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+func (h *Handler) VolumeClaims(c *gin.Context) {
+	ref, ok := h.workloadRef(c)
+	if !ok {
+		return
+	}
+	claims, err := h.svc.Workloads.VolumeClaims(c.Request.Context(), principal(c), c.Param("cluster"), c.Param("ns"), ref)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	out := make([]volumeClaimDTO, len(claims))
+	for i, v := range claims {
+		out[i] = toVolumeClaim(v)
+	}
+	c.JSON(http.StatusOK, out)
+}
+
 func (h *Handler) Events(c *gin.Context) {
 	ref, ok := h.workloadRef(c)
 	if !ok {
@@ -398,6 +415,19 @@ func (h *Handler) NamespaceTraffic(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, toTraffic(g))
+}
+
+func (h *Handler) NamespaceVolumes(c *gin.Context) {
+	claims, err := h.svc.Workloads.NamespaceVolumes(c.Request.Context(), principal(c), c.Param("cluster"), c.Param("ns"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	out := make([]namespaceClaimDTO, len(claims))
+	for i, v := range claims {
+		out[i] = toNamespaceClaim(v)
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (h *Handler) CronJobs(c *gin.Context) {

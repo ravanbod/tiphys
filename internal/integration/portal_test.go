@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
 	"tiphys/internal/application"
@@ -283,6 +284,49 @@ func TestExecRecordedAndReplayable(t *testing.T) {
 	}
 }
 
+func TestStaleExecSessionsClosed(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	t0 := e.clock.Now()
+	dev := e.login(e.devID)
+	ws, _, err := dev.dialWS(wl + "/pods/payments-api-abc/exec?container=app&shell=/bin/sh&cols=80&rows=24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "ready", func() bool { return ws.control("ready") != nil })
+	liveID, _ := ws.control("ready")["sessionId"].(string)
+
+	// Rows no process holds, e.g. left by a start that failed after the insert.
+	orphan := func(started time.Time) string {
+		s := domain.ExecSession{ID: uuid.NewString(), UserID: e.devID, Username: "sara", Cluster: "prod-1", Namespace: "payments-api",
+			Pod: "payments-api-abc", Container: "app", Shell: "/bin/sh", WorkloadKind: domain.KindDeployment, WorkloadName: "payments-api",
+			Environment: "prod", StartedAt: started, RecordingKey: "sessions/x"}
+		if err := e.store.Repos().ExecSessions.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	old := orphan(t0.Add(-3 * time.Hour))
+	young := orphan(t0.Add(5 * time.Minute)) // within the maximum plus grace: could be live elsewhere
+
+	// The cutoff becomes t0+4m: the live session is older but held here.
+	admin := e.login(e.adminID)
+	if status, m, _ := admin.do("PATCH", "/api/v1/admin/settings", map[string]any{"execMaxSessionMinutes": 1}); status != 200 {
+		t.Fatalf("settings: %d %v", status, m)
+	}
+	e.clock.Set(t0.Add(10 * time.Minute))
+	e.maint.StaleSessions(ctx)
+
+	for id, want := range map[string]string{old: "abandoned", young: "", liveID: ""} {
+		s, err := e.store.Repos().ExecSessions.Get(ctx, id)
+		if err != nil || s.EndReason != want || (want == "") != (s.EndedAt == nil) {
+			t.Fatalf("session %s: %+v %v (want %q)", id, s, err, want)
+		}
+	}
+	ws.conn.Close()
+	<-ws.closed
+}
+
 func TestExecRefusedWhenRecordingDown(t *testing.T) {
 	e := newEnv(t)
 	dev := e.login(e.devID)
@@ -391,12 +435,12 @@ func TestWindowWarningAndClose(t *testing.T) {
 	if got := ws.control("ready")["closesAt"]; got == nil {
 		t.Fatal("closesAt missing")
 	}
-	// 17:56: within 5 minutes of closing: warned.
+	// 17:56: within 5 minutes of closing: warned (26 idle minutes also warn
+	// about the idle timeout).
 	e.setTime(time.Date(2026, 10, 21, 17, 56, 0, 0, tehran))
-	waitFor(t, 4*time.Second, "warning", func() bool { return ws.control("warning") != nil })
-	if r := ws.control("warning")["reason"]; r != "outside_window" {
-		t.Fatalf("warning reason: %v", r)
-	}
+	waitFor(t, 4*time.Second, "window warning", func() bool {
+		return slices.ContainsFunc(ws.controlsOf("warning"), func(w map[string]any) bool { return w["reason"] == "outside_window" })
+	})
 	// 18:00: the session ends with outside_window.
 	e.setTime(time.Date(2026, 10, 21, 18, 0, 1, 0, tehran))
 	waitFor(t, 4*time.Second, "end", func() bool { return ws.control("end") != nil })
@@ -421,6 +465,215 @@ func TestWindowWarningAndClose(t *testing.T) {
 	} else {
 		waitFor(t, 3*time.Second, "staging ready", func() bool { return ws2.control("ready") != nil })
 	}
+}
+
+func TestViewGrant(t *testing.T) {
+	e := newEnv(t)
+	admin := e.login(e.adminID)
+	grant := func(scope map[string]any, actions ...string) {
+		t.Helper()
+		status, m, _ := admin.do("POST", "/api/v1/admin/grants", map[string]any{
+			"holder": map[string]any{"kind": "user", "id": e.otherID}, "scope": scope, "actions": actions})
+		if status != 201 {
+			t.Fatalf("grant %v: %d %v", actions, status, m)
+		}
+	}
+	grant(map[string]any{"kind": "namespace", "cluster": "prod-1", "namespace": "search-api"}, "view")
+	grant(map[string]any{"kind": "workloads", "cluster": "prod-1", "namespace": "payments-api",
+		"workloads": []map[string]any{{"kind": "Deployment", "name": "payments-worker"}}}, "view")
+	arash := e.login(e.otherID)
+	expect := func(path string, want int) map[string]any {
+		t.Helper()
+		status, m, _ := arash.get(path)
+		if status != want {
+			t.Fatalf("%s: %d %v, want %d", path, status, m, want)
+		}
+		return m
+	}
+
+	// The whole namespace: workloads, pods and traffic, but no logs, events or other actions.
+	search := "/api/v1/clusters/prod-1/namespaces/search-api"
+	status, _, body := arash.get(search + "/workloads")
+	if status != 200 || !strings.Contains(string(body), `"view":{"allowed":true`) || !strings.Contains(string(body), `"logs":{"allowed":false`) {
+		t.Fatalf("workloads: %d %s", status, body)
+	}
+	expect(search+"/workloads/deployments/search-api/pods", 200)
+	expect(search+"/traffic", 200)
+	expect(search+"/workloads/deployments/search-api/events", 403)
+	expect(search+"/events", 403)
+	expect(search+"/workloads/deployments/search-api/pods/search-api-abc/logs/download", 403)
+
+	// One workload: its pods, but not the namespace's traffic or other workloads.
+	pay := "/api/v1/clusters/prod-1/namespaces/payments-api"
+	status, _, body = arash.get(pay + "/workloads")
+	if status != 200 || !strings.Contains(string(body), `"payments-worker"`) || strings.Contains(string(body), `"name":"payments-api"`) {
+		t.Fatalf("payments workloads: %d %s", status, body)
+	}
+	expect(pay+"/workloads/deployments/payments-worker/pods", 200)
+	expect(pay+"/workloads/deployments/payments-api/pods", 403)
+	expect(pay+"/traffic", 403)
+
+	// Users may request it; time windows refuse it.
+	status, m, _ := arash.do("POST", "/api/v1/access-requests", map[string]any{
+		"scope":   map[string]any{"kind": "namespace", "cluster": "prod-1", "namespace": "payments-api"},
+		"actions": []string{"view"}, "durationHours": 24, "reason": "following the rollout"})
+	if status != 201 {
+		t.Fatalf("view request: %d %v", status, m)
+	}
+	status, m, _ = admin.do("POST", "/api/v1/admin/time-windows", map[string]any{
+		"name": "view hours", "scopeKind": "global", "actions": []string{"view"},
+		"daysOfWeek": []int{1}, "startTime": "09:00", "endTime": "18:00", "timezone": "Asia/Tehran", "effect": "allow_inside", "enabled": true})
+	if status != 422 {
+		t.Fatalf("view window: %d %v", status, m)
+	}
+}
+
+func TestWorkloadVolumes(t *testing.T) {
+	e := newEnv(t)
+	dev := e.login(e.devID)
+	status, _, body := dev.get(wl + "/volumes")
+	if status != 200 || !strings.Contains(string(body), `"name":"data-payments-api-abc"`) || !strings.Contains(string(body), `"mountedBy":[{"pod":"payments-api-abc","volume":"data","readOnly":false}]`) {
+		t.Fatalf("volumes: %d %s", status, body)
+	}
+	if status, _, body := dev.get(wl + "/pods"); status != 200 || !strings.Contains(string(body), `"volumes":[]`) {
+		t.Fatalf("pods: %d %s", status, body)
+	}
+	// Without a grant on the workload (view) it is refused.
+	if status, _, _ := e.login(e.otherID).get(wl + "/volumes"); status != 403 {
+		t.Fatalf("no grant: %d", status)
+	}
+	// A cluster whose chart cannot read PVCs says so.
+	e.kube.mu.Lock()
+	e.kube.noVolumes = true
+	e.kube.mu.Unlock()
+	if status, m, _ := dev.get(wl + "/volumes"); status != 409 || errCode(m) != "volumes_unavailable" {
+		t.Fatalf("old chart: %d %v", status, m)
+	}
+}
+
+func TestNamespaceVolumes(t *testing.T) {
+	e := newEnv(t)
+	admin := e.login(e.adminID)
+	dev := e.login(e.devID)
+	const path = "/api/v1/clusters/prod-1/namespaces/payments-api/volumes"
+	status, _, body := dev.get(path)
+	if status != 200 || !strings.Contains(string(body), `"owners":[{"workload":{"kind":"StatefulSet","name":"payments-api"},"other":null,"pods":["payments-api-0"]}]`) ||
+		!strings.Contains(string(body), `"name":"leftover"`) || !strings.Contains(string(body), `"owners":[]`) {
+		t.Fatalf("volumes: %d %s", status, body)
+	}
+	if status, m, _ := dev.get("/api/v1/clusters/prod-1/namespaces/payments-api/workloads/deployments/payments-api"); status != 200 || m["namespaceView"] != true {
+		t.Fatalf("namespace view: %d %v", status, m)
+	}
+	if status, _, _ := dev.get("/api/v1/clusters/prod-1/namespaces/search-api/volumes"); status != 403 {
+		t.Fatalf("namespace without grant: %d", status)
+	}
+
+	// Like the traffic graph, a grant on a single workload is not enough.
+	status, m, _ := admin.do("POST", "/api/v1/admin/grants", map[string]any{
+		"holder": map[string]any{"kind": "user", "id": e.otherID},
+		"scope": map[string]any{"kind": "workloads", "cluster": "prod-1", "namespace": "payments-api",
+			"workloads": []map[string]any{{"kind": "Deployment", "name": "payments-api"}}},
+		"actions": []string{"view"}})
+	if status != 201 && status != 200 {
+		t.Fatalf("create workload grant: %d %v", status, m)
+	}
+	other := e.login(e.otherID)
+	if status, _, _ := other.get(path); status != 403 {
+		t.Fatalf("workload grant must not show namespace volumes: %d", status)
+	}
+	if status, m, _ := other.get("/api/v1/clusters/prod-1/namespaces/payments-api/workloads/deployments/payments-api"); status != 200 || m["namespaceView"] != false {
+		t.Fatalf("workload grant namespace view: %d %v", status, m)
+	}
+
+	e.kube.mu.Lock()
+	e.kube.noVolumes = true
+	e.kube.mu.Unlock()
+	if status, m, _ := dev.get(path); status != 409 || errCode(m) != "volumes_unavailable" {
+		t.Fatalf("old chart: %d %v", status, m)
+	}
+}
+
+func TestIdleWarningClearedByInput(t *testing.T) {
+	e := newEnv(t)
+	dev := e.login(e.devID)
+	t0 := e.clock.Now()
+	ws, _, err := dev.dialWS(wl + "/pods/payments-api-abc/exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "ready", func() bool { return ws.control("ready") != nil })
+
+	// The idle timeout is 30 minutes: no warning 6 minutes before it.
+	e.setTime(t0.Add(24 * time.Minute))
+	time.Sleep(1500 * time.Millisecond)
+	if ws.control("warning") != nil {
+		t.Fatalf("early warning: %v", ws.control("warning"))
+	}
+	// Within 5 minutes: warned with the idle deadline.
+	e.setTime(t0.Add(26 * time.Minute))
+	waitFor(t, 4*time.Second, "idle warning", func() bool { return ws.control("warning") != nil })
+	w := ws.control("warning")
+	if w["reason"] != "idle_timeout" || w["closesAt"] != t0.Add(30*time.Minute).UTC().Format(time.RFC3339) {
+		t.Fatalf("idle warning: %v", w)
+	}
+	// Input withdraws it.
+	ws.send([]byte("x"))
+	waitFor(t, 3*time.Second, "warning cleared", func() bool { return ws.control("warning_cleared") != nil })
+	if r := ws.control("warning_cleared")["reason"]; r != "idle_timeout" {
+		t.Fatalf("cleared: %v", ws.control("warning_cleared"))
+	}
+	// Idle again: warned a second time, then closed.
+	e.setTime(t0.Add(52 * time.Minute))
+	waitFor(t, 4*time.Second, "second idle warning", func() bool { return len(ws.controlsOf("warning")) == 2 })
+	e.setTime(t0.Add(56*time.Minute + time.Second))
+	waitFor(t, 4*time.Second, "end", func() bool { return ws.control("end") != nil })
+	if r := ws.control("end")["reason"]; r != "idle_timeout" {
+		t.Fatalf("end reason: %v", r)
+	}
+}
+
+func TestShutdownWarnsThenCloses(t *testing.T) {
+	e := newEnv(t)
+	dev := e.login(e.devID)
+	t0 := e.clock.Now()
+	ws, _, err := dev.dialWS(wl + "/pods/payments-api-abc/exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "ready", func() bool { return ws.control("ready") != nil })
+	id, _ := ws.control("ready")["sessionId"].(string)
+
+	closeAt := t0.Add(30 * time.Second)
+	e.streams.BeginShutdown(closeAt)
+	waitFor(t, 3*time.Second, "restart warning", func() bool { return ws.control("warning") != nil })
+	if w := ws.control("warning"); w["reason"] != "portal_restart" || w["closesAt"] != closeAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("restart warning: %v", w)
+	}
+	// A stream opened during the drain gets the same deadline.
+	late, _, err := dev.dialWS(wl + "/pods/payments-api-abc/exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "late warning", func() bool { return late.control("warning") != nil })
+	if r := late.control("warning")["reason"]; r != "portal_restart" {
+		t.Fatalf("late warning: %v", late.control("warning"))
+	}
+	// Input does not postpone it.
+	ws.send([]byte("x"))
+	e.setTime(closeAt.Add(time.Second))
+	for _, c := range []*wsClient{ws, late} {
+		waitFor(t, 4*time.Second, "end", func() bool { return c.control("end") != nil })
+		if r := c.control("end")["reason"]; r != "portal_restart" {
+			t.Fatalf("end reason: %v", r)
+		}
+	}
+	if ws.control("warning_cleared") != nil {
+		t.Fatal("input must not clear the restart warning")
+	}
+	waitFor(t, 5*time.Second, "session ended", func() bool {
+		s, err := e.store.Repos().ExecSessions.Get(context.Background(), id)
+		return err == nil && s.EndReason == "portal_restart"
+	})
 }
 
 func TestBreakGlassOverridesWindowOnly(t *testing.T) {

@@ -52,6 +52,8 @@ export function describeEnd(reason: EndReason | string, message?: string, limits
       return mk('Cluster connection lost', 'The portal lost its connection to the cluster or the pod went away.', 'err', 'Cluster error');
     case 'portal_restart':
       return mk('Portal restarted', 'The portal restarted. Reconnect to continue.', 'warn', 'Portal restarted');
+    case 'abandoned':
+      return mk('Session lost', 'No portal process held this session any more, so cleanup closed it.', 'warn', 'Lost');
     case 'denied':
       return mk('Access denied', 'The portal refused this session.', 'err', 'Denied', false);
     default:

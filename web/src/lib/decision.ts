@@ -21,6 +21,7 @@ export interface ExplainContext {
 }
 
 export const ACTION_LABEL: Record<Action, string> = {
+  view: 'View',
   logs: 'Logs',
   exec: 'Exec',
   restart: 'Restart',
@@ -29,7 +30,17 @@ export const ACTION_LABEL: Record<Action, string> = {
   rollback: 'Rollback',
 };
 
-const ACTION_NOUN: Record<Action, string> = { logs: 'logs', exec: 'exec', restart: 'restart', 'run-job': 'run', sync: 'sync', rollback: 'rollback' };
+/** view and logs only read; the others change something. */
+export function readAction(a: Action): boolean {
+  return a === 'view' || a === 'logs';
+}
+
+/** The actions a user can use, without view when another one (which includes it) is there. */
+export function usableActions(actions: Action[]): Action[] {
+  return actions.length > 1 ? actions.filter((a) => a !== 'view') : actions;
+}
+
+const ACTION_NOUN: Record<Action, string> = { view: 'view', logs: 'logs', exec: 'exec', restart: 'restart', 'run-job': 'run', sync: 'sync', rollback: 'rollback' };
 
 export const REASON_TEXT: Record<DenyReason, string> = {
   protected_namespace: 'This namespace is not available through the portal.',

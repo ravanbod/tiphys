@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DecisionInfo } from '../api/types';
-import { appScopeNote, appSyncTarget, closesInSeconds, closesSoonLabel, explainDecision, grantedOrClosed, reopensLabel } from './decision';
+import { appScopeNote, appSyncTarget, closesInSeconds, closesSoonLabel, explainDecision, grantedOrClosed, readAction, reopensLabel, usableActions } from './decision';
 
 const base: DecisionInfo = {
   allowed: false, reason: 'no_grant', environment: 'prod', grantIds: [], breakGlassId: null, reopensAt: null, closesAt: null,
@@ -91,5 +91,18 @@ describe('appSyncTarget', () => {
     expect(appSyncTarget(app, 'shop-jobs')).toBe('namespace shop-prod, where this app also deploys');
     expect(explainDecision({ ...base, reason: 'no_grant' }, { action: 'sync', target: appSyncTarget(app, 'shop-jobs'), now })!.text)
       .toBe("You don't have sync access to namespace shop-prod, where this app also deploys.");
+  });
+});
+
+describe('view', () => {
+  it('is hidden when another action, which includes it, is there', () => {
+    expect(usableActions(['view', 'logs', 'exec'])).toEqual(['logs', 'exec']);
+    expect(usableActions(['view'])).toEqual(['view']);
+    expect(usableActions([])).toEqual([]);
+  });
+  it('only reads, like logs', () => {
+    expect(readAction('view')).toBe(true);
+    expect(readAction('logs')).toBe(true);
+    expect(readAction('exec')).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ package kubeaccess
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -89,39 +90,55 @@ func (a *Access) GetWorkload(ctx context.Context, actor application.KubeActor, w
 }
 
 func (a *Access) getWorkload(ctx context.Context, c *clients, w application.KubeWorkloadTarget) (application.WorkloadInfo, error) {
+	info, _, err := a.getWorkloadClaims(ctx, c, w)
+	return info, err
+}
+
+// getWorkloadClaims gets the workload and how its pods get PVCs.
+func (a *Access) getWorkloadClaims(ctx context.Context, c *clients, w application.KubeWorkloadTarget) (application.WorkloadInfo, claimSources, error) {
 	ns, name := w.Namespace, w.Workload.Name
 	switch w.Workload.Kind {
 	case domain.KindDeployment:
 		o, err := c.kube.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return application.WorkloadInfo{}, a.fail("get deployment", w.Cluster, err)
+			return application.WorkloadInfo{}, claimSources{}, a.fail("get deployment", w.Cluster, err)
 		}
-		return deploymentInfo(o), nil
+		return deploymentInfo(o), templateClaims(&o.Spec.Template.Spec), nil
 	case domain.KindStatefulSet:
 		o, err := c.kube.AppsV1().StatefulSets(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return application.WorkloadInfo{}, a.fail("get statefulset", w.Cluster, err)
+			return application.WorkloadInfo{}, claimSources{}, a.fail("get statefulset", w.Cluster, err)
 		}
-		return statefulSetInfo(o), nil
+		return statefulSetInfo(o), statefulSetClaims(o), nil
 	case domain.KindDaemonSet:
 		o, err := c.kube.AppsV1().DaemonSets(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return application.WorkloadInfo{}, a.fail("get daemonset", w.Cluster, err)
+			return application.WorkloadInfo{}, claimSources{}, a.fail("get daemonset", w.Cluster, err)
 		}
-		return daemonSetInfo(o), nil
+		return daemonSetInfo(o), templateClaims(&o.Spec.Template.Spec), nil
 	case domain.KindRollout:
 		o, err := c.dyn.Resource(rolloutGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return application.WorkloadInfo{}, a.fail("get rollout", w.Cluster, err)
+			return application.WorkloadInfo{}, claimSources{}, a.fail("get rollout", w.Cluster, err)
 		}
-		return rolloutInfo(o), nil
+		return rolloutInfo(o), templateClaims(rolloutPodSpec(o)), nil
 	default: // CronJob; the kind was validated by the caller
 		o, err := c.kube.BatchV1().CronJobs(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return application.WorkloadInfo{}, a.fail("get cronjob", w.Cluster, err)
+			return application.WorkloadInfo{}, claimSources{}, a.fail("get cronjob", w.Cluster, err)
 		}
-		return cronJobInfo(o), nil
+		return cronJobInfo(o), templateClaims(&o.Spec.JobTemplate.Spec.Template.Spec), nil
 	}
+}
+
+func statefulSetClaims(s *appsv1.StatefulSet) claimSources {
+	src := templateClaims(&s.Spec.Template.Spec)
+	for _, t := range s.Spec.VolumeClaimTemplates {
+		src.templates = append(src.templates, t.Name)
+	}
+	// A template's volume is filled by its claims, not by a PVC of that name.
+	src.claims = slices.DeleteFunc(src.claims, func(n string) bool { return slices.Contains(src.templates, n) })
+	return src
 }
 
 func replicasOrOne(p *int32) int32 {
@@ -157,15 +174,16 @@ func parseRFC3339(s string) *time.Time {
 
 func deploymentInfo(d *appsv1.Deployment) application.WorkloadInfo {
 	info := application.WorkloadInfo{
-		Ref:       domain.WorkloadRef{Kind: domain.KindDeployment, Name: d.Name},
-		Namespace: d.Namespace,
-		Desired:   replicasOrOne(d.Spec.Replicas),
-		Ready:     d.Status.ReadyReplicas,
-		Updated:   d.Status.UpdatedReplicas,
-		Available: d.Status.AvailableReplicas,
-		Strategy:  string(d.Spec.Strategy.Type),
-		Images:    images(&d.Spec.Template.Spec),
-		CreatedAt: d.CreationTimestamp.Time,
+		Ref:              domain.WorkloadRef{Kind: domain.KindDeployment, Name: d.Name},
+		Namespace:        d.Namespace,
+		Desired:          replicasOrOne(d.Spec.Replicas),
+		Ready:            d.Status.ReadyReplicas,
+		Updated:          d.Status.UpdatedReplicas,
+		Available:        d.Status.AvailableReplicas,
+		Strategy:         string(d.Spec.Strategy.Type),
+		Images:           images(&d.Spec.Template.Spec),
+		CreatedAt:        d.CreationTimestamp.Time,
+		UsesVolumeClaims: templateClaims(&d.Spec.Template.Spec).any(),
 	}
 	for _, c := range d.Status.Conditions {
 		if c.Type == appsv1.DeploymentProgressing {
@@ -177,31 +195,33 @@ func deploymentInfo(d *appsv1.Deployment) application.WorkloadInfo {
 
 func statefulSetInfo(s *appsv1.StatefulSet) application.WorkloadInfo {
 	return application.WorkloadInfo{
-		Ref:           domain.WorkloadRef{Kind: domain.KindStatefulSet, Name: s.Name},
-		Namespace:     s.Namespace,
-		Desired:       replicasOrOne(s.Spec.Replicas),
-		Ready:         s.Status.ReadyReplicas,
-		Updated:       s.Status.UpdatedReplicas,
-		Available:     s.Status.AvailableReplicas,
-		Strategy:      string(s.Spec.UpdateStrategy.Type),
-		Images:        images(&s.Spec.Template.Spec),
-		CreatedAt:     s.CreationTimestamp.Time,
-		LastRolloutAt: parseRFC3339(s.Spec.Template.Annotations[restartAnnotation]),
+		Ref:              domain.WorkloadRef{Kind: domain.KindStatefulSet, Name: s.Name},
+		Namespace:        s.Namespace,
+		Desired:          replicasOrOne(s.Spec.Replicas),
+		Ready:            s.Status.ReadyReplicas,
+		Updated:          s.Status.UpdatedReplicas,
+		Available:        s.Status.AvailableReplicas,
+		Strategy:         string(s.Spec.UpdateStrategy.Type),
+		Images:           images(&s.Spec.Template.Spec),
+		CreatedAt:        s.CreationTimestamp.Time,
+		LastRolloutAt:    parseRFC3339(s.Spec.Template.Annotations[restartAnnotation]),
+		UsesVolumeClaims: statefulSetClaims(s).any(),
 	}
 }
 
 func daemonSetInfo(d *appsv1.DaemonSet) application.WorkloadInfo {
 	return application.WorkloadInfo{
-		Ref:           domain.WorkloadRef{Kind: domain.KindDaemonSet, Name: d.Name},
-		Namespace:     d.Namespace,
-		Desired:       d.Status.DesiredNumberScheduled,
-		Ready:         d.Status.NumberReady,
-		Updated:       d.Status.UpdatedNumberScheduled,
-		Available:     d.Status.NumberAvailable,
-		Strategy:      string(d.Spec.UpdateStrategy.Type),
-		Images:        images(&d.Spec.Template.Spec),
-		CreatedAt:     d.CreationTimestamp.Time,
-		LastRolloutAt: parseRFC3339(d.Spec.Template.Annotations[restartAnnotation]),
+		Ref:              domain.WorkloadRef{Kind: domain.KindDaemonSet, Name: d.Name},
+		Namespace:        d.Namespace,
+		Desired:          d.Status.DesiredNumberScheduled,
+		Ready:            d.Status.NumberReady,
+		Updated:          d.Status.UpdatedNumberScheduled,
+		Available:        d.Status.NumberAvailable,
+		Strategy:         string(d.Spec.UpdateStrategy.Type),
+		Images:           images(&d.Spec.Template.Spec),
+		CreatedAt:        d.CreationTimestamp.Time,
+		LastRolloutAt:    parseRFC3339(d.Spec.Template.Annotations[restartAnnotation]),
+		UsesVolumeClaims: templateClaims(&d.Spec.Template.Spec).any(),
 	}
 }
 
@@ -213,6 +233,7 @@ func cronJobInfo(c *batchv1.CronJob) application.WorkloadInfo {
 		CreatedAt:         c.CreationTimestamp.Time,
 		Schedule:          c.Spec.Schedule,
 		ConcurrencyPolicy: string(c.Spec.ConcurrencyPolicy),
+		UsesVolumeClaims:  templateClaims(&c.Spec.JobTemplate.Spec.Template.Spec).any(),
 	}
 	if c.Spec.Suspend != nil {
 		info.Suspended = *c.Spec.Suspend
@@ -249,6 +270,7 @@ func rolloutInfo(o *unstructured.Unstructured) application.WorkloadInfo {
 	if s, ok, _ := unstructured.NestedString(o.Object, "status", "restartedAt"); ok {
 		info.LastRolloutAt = parseRFC3339(s)
 	}
+	info.UsesVolumeClaims = templateClaims(rolloutPodSpec(o)).any()
 	return info
 }
 

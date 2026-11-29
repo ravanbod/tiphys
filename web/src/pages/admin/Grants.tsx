@@ -438,7 +438,8 @@ function GrantEditor({
                 <label key={a} className="chk" title={off ? APP_SCOPE_HINT : undefined}>
                   <input type="checkbox" checked={form.actions.includes(a)} disabled={off} onChange={() => toggleAction(a)} />
                   {actionOptionLabel(a)}
-                  {a === 'logs' && <span className="muted">(events, pod status)</span>}
+                  {a === 'view' && <span className="muted">(workloads, pods, traffic; every action includes it)</span>}
+                  {a === 'logs' && <span className="muted">(log content, events)</span>}
                 </label>
               );
             })}

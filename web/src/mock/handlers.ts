@@ -1,7 +1,7 @@
 import type {
   AccessRequest, Action, ApiPermission, ApiTokenView, AppSummary, AuditEvent, BreakGlass, BreakGlassRequest, CronJobSummary, DecisionExplain, ExecSessionView,
   GrantInput, GrantView, JobSummary, K8sEvent, Me, NamespaceApp, NamespaceSummary, OtherPod, Pod, Role, ScopeView, SettingsView,
-  ArgoAppStatus, ArgoDeploy, ArgoDiff, ArgoRollbackPlan, ArgoSyncPlan, DecisionInfo, TrafficGraph, TrafficNode, WorkloadDetail, WorkloadKind, WorkloadSummary,
+  ArgoAppStatus, ArgoDeploy, ArgoDiff, ArgoRollbackPlan, ArgoSyncPlan, DecisionInfo, NamespaceClaim, TrafficGraph, TrafficNode, VolumeClaim, WorkloadDetail, WorkloadKind, WorkloadSummary,
 } from '../api/types';
 import { kindFromSegment } from '../api/query';
 import { CSRF, DAY, HOUR, MIN, bgAt, currentUser, getDb, nextId, personaRole } from './db';
@@ -83,7 +83,7 @@ function clusterGuard(cluster: string) {
 }
 function findNs(cluster: string, ns: string): NsDef {
   const d = getDb();
-  if (d.protectedNamespaces.includes(ns)) throw denied(decide(currentUser(), cluster, ns, null, null, 'logs'));
+  if (d.protectedNamespaces.includes(ns)) throw denied(decide(currentUser(), cluster, ns, null, null, 'view'));
   const n = d.namespaces.find((x) => x.cluster === cluster && x.namespace === ns);
   if (!n) throw notFound(`Namespace ${ns} not found on ${cluster}`);
   return n;
@@ -132,6 +132,7 @@ function podsFor(n: NsDef, w: WlDef): Pod[] {
       node: ['node-a3', 'node-b1', 'node-a1'][i % 3], createdAt: iso(now - (3 * DAY + 12 * HOUR)),
       lastTermination: oom ? 'OOMKilled' : null, lastTerminatedAt: oom ? iso(now - 2 * HOUR) : null, job: null,
       containers: [container('app', oom ? 1 : notReady ? 14 : 0, oom), ...(two ? [{ ...container('metrics-sidecar'), memoryLimit: '64Mi' }] : [])],
+      volumes: w.kind === 'StatefulSet' ? [{ name: 'data', claim: `data-${name}`, readOnly: false }] : [],
     };
   });
   const bumped = w.liveRestarts ?? 0;
@@ -283,7 +284,7 @@ on('GET', '/clusters/:c/namespaces/:ns/workloads', (c) => {
 });
 on('GET', '/clusters/:c/namespaces/:ns/apps', (c) => {
   const { c: cluster, ns } = c.params;
-  if (!nsActions(c.user, cluster, ns).length) throw denied(decide(c.user, cluster, ns, null, null, 'logs'));
+  if (!nsActions(c.user, cluster, ns).length) throw denied(decide(c.user, cluster, ns, null, null, 'view'));
   return getDb().apps.filter((a) => a.cluster === cluster && a.namespace === ns).map((a, i): NamespaceApp => ({
     name: a.name, project: a.project, appNamespace: 'argocd', health: a.health, sync: a.sync,
     lastSyncAt: a.sync === 'Synced' ? new Date(Date.now() - (i + 1) * 47 * 60_000).toISOString() : new Date(Date.now() - 26 * 3600_000).toISOString(),
@@ -312,7 +313,7 @@ function decideApp(u: MockUser, a: AppDef, ns: string, action: 'sync' | 'rollbac
 function mockApp(c: { user: MockUser; params: Record<string, string> }) {
   clusterGuard(c.params.c);
   const { c: cluster, ns, app } = c.params;
-  if (!nsActions(c.user, cluster, ns).length) throw denied(decide(c.user, cluster, ns, null, null, 'logs'));
+  if (!nsActions(c.user, cluster, ns).length) throw denied(decide(c.user, cluster, ns, null, null, 'view'));
   const a = getDb().apps.find((x) => x.cluster === cluster && x.namespace === ns && x.name === app);
   if (!a) throw notFound(`Application ${app} not found`);
   return a;
@@ -457,9 +458,9 @@ on('GET', '/clusters/:c/namespaces/:ns/access', (c) => {
   const n = findNs(cluster, ns);
   if (kind && name) {
     const access = accessMap(c.user, cluster, ns, kind, name);
-    if (!canUse({ access })) throw denied(access.logs);
+    if (!canUse({ access })) throw denied(access.view);
   } else if (!nsActions(c.user, n.cluster, n.namespace).length) {
-    throw denied(decide(c.user, cluster, ns, null, null, 'logs'));
+    throw denied(decide(c.user, cluster, ns, null, null, 'view'));
   }
   const d = getDb();
   return d.grants
@@ -478,21 +479,71 @@ on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name', (c) => {
   clusterGuard(c.params.c);
   const { ns, wl } = findWl(c.params.c, c.params.ns, c.params.kind, c.params.name);
   const s = summary(c.user, ns, wl);
-  if (!canUse(s)) throw denied(s.access.logs);
+  if (!canUse(s)) throw denied(s.access.view);
   const d = getDb();
   const app = d.apps.find((a) => a.cluster === ns.cluster && a.namespace === ns.namespace);
   const detail: WorkloadDetail = {
     ...s, argoApp: app?.name ?? null, strategy: wl.strategy ?? 'RollingUpdate', updated: wl.ready, available: wl.ready,
     images: wl.images ?? [], createdAt: iso(Date.now() - 40 * DAY), lastRolloutAt: iso(Date.now() - 3 * DAY),
-    cronJobCount: ns.workloads.filter((w) => w.kind === 'CronJob').length,
     podDelete: wl.kind !== 'CronJob' && podDeleteReady(ns.cluster),
+    volumeClaims: wl.kind === 'StatefulSet',
+    namespaceView: decide(c.user, ns.cluster, ns.namespace, null, null, 'view').allowed,
   };
   return detail;
+});
+// A StatefulSet's claims: one per replica, prod-1 payments-ledger's second
+// resizing plus one left by a scale-down, staging-1 search-indexer's second Pending.
+function volumesFor(n: NsDef, w: WlDef): VolumeClaim[] {
+  if (w.kind !== 'StatefulSet') return [];
+  const ledger = w.name === 'payments-ledger';
+  const count = (w.desired || 1) + (ledger ? 1 : 0);
+  return Array.from({ length: count }, (_, i): VolumeClaim => {
+    const pod = i < (w.desired || 1) ? `${w.name}-${i}` : null;
+    const pending = w.name === 'search-indexer' && i === 1;
+    const resizing = ledger && i === 1;
+    return {
+      name: `data-${w.name}-${i}`, phase: pending ? 'Pending' : 'Bound', requested: resizing ? '30Gi' : '20Gi', capacity: pending ? null : '20Gi',
+      accessModes: ['ReadWriteOnce'], storageClass: n.cluster.startsWith('prod') ? 'ssd-retain' : 'standard', volumeMode: 'Filesystem', resizing,
+      mountedBy: pod ? [{ pod, volume: 'data', readOnly: false }] : [], createdAt: iso(Date.now() - (pending ? 4 * MIN : (pod ? 41 : 90) * DAY)),
+    };
+  });
+}
+// The namespace's claims: its StatefulSets', and in prod-1/payments-api the
+// CloudNativePG cluster's plus one nothing uses.
+function namespaceVolumesFor(n: NsDef): NamespaceClaim[] {
+  const claims = n.workloads.flatMap((w) => volumesFor(n, w).map((v): NamespaceClaim => ({
+    ...v, owners: [{ workload: { kind: w.kind, name: w.name }, other: null, pods: v.mountedBy.map((m) => m.pod) }],
+  })));
+  if (n.cluster === 'prod-1' && n.namespace === 'payments-api') {
+    const pg = { group: 'postgresql.cnpg.io', kind: 'Cluster', name: 'payments-db' };
+    const base = { phase: 'Bound', requested: '50Gi', capacity: '50Gi', accessModes: ['ReadWriteOnce'], storageClass: 'ssd-retain', volumeMode: 'Filesystem', resizing: false, createdAt: iso(Date.now() - 9 * DAY) };
+    for (const i of [1, 2, 3]) {
+      const pod = `payments-db-${i}`;
+      claims.push({ ...base, name: pod, mountedBy: [{ pod, volume: 'pgdata', readOnly: false }], owners: [{ workload: null, other: pg, pods: [pod] }] });
+    }
+    claims.push({ ...base, name: 'payments-export-tmp', requested: '5Gi', capacity: '5Gi', storageClass: 'standard', mountedBy: [], owners: [], createdAt: iso(Date.now() - 120 * DAY) });
+  }
+  return claims;
+}
+on('GET', '/clusters/:c/namespaces/:ns/volumes', (c) => {
+  clusterGuard(c.params.c);
+  const n = findNs(c.params.c, c.params.ns);
+  const info = decide(c.user, n.cluster, n.namespace, null, null, 'view');
+  if (!info.allowed) throw denied(info);
+  if (n.cluster === 'staging-2') throw new MockError(409, 'volumes_unavailable', 'Reading PVCs is not set up on this cluster: update its tiphys-connector chart.');
+  return namespaceVolumesFor(n);
+});
+on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/volumes', (c) => {
+  clusterGuard(c.params.c);
+  const { ns, wl } = findWl(c.params.c, c.params.ns, c.params.kind, c.params.name);
+  requireAction(c.user, ns, wl, 'view');
+  if (ns.cluster === 'staging-2') throw new MockError(409, 'volumes_unavailable', 'Reading PVCs is not set up on this cluster: update its tiphys-connector chart.');
+  return volumesFor(ns, wl);
 });
 on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/pods', (c) => {
   clusterGuard(c.params.c);
   const { ns, wl } = findWl(c.params.c, c.params.ns, c.params.kind, c.params.name);
-  requireAction(c.user, ns, wl, 'logs');
+  requireAction(c.user, ns, wl, 'view');
   if (wl.kind === 'CronJob') {
     // The newest pod is the job's latest attempt; earlier attempts of a failed job failed too.
     return jobsFor(ns.cluster, ns.namespace, wl.name).flatMap((j) => j.podNames.map((pn, i): Pod => {
@@ -503,6 +554,7 @@ on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/pods', (c) => {
         createdAt: iso(Date.parse(j.startedAt ?? iso(Date.now())) + (j.podNames.length - 1 - i) * 2 * MIN), lastTermination: null, lastTerminatedAt: null, job: j.name,
         containers: [{ name: 'job', image: `${wl.name}:latest`, ready: running, state: running ? 'running' : 'terminated', stateReason: running ? '' : failed ? 'Error' : 'Completed',
           restartCount: 0, lastState: null, lastReason: null, lastExitCode: null, exitCode: running ? null : failed ? 1 : 0, lastStartedAt: null, lastFinishedAt: null, memoryLimit: '256Mi', init: false }],
+        volumes: [],
       };
     }));
   }
@@ -522,6 +574,7 @@ function otherPodsFor(n: NsDef): OtherPod[] {
     name, owner, phase: 'Running', ready: '1/1', restarts: 0, node: 'node-a2', createdAt: iso(now - 9 * DAY), lastTermination: null, lastTerminatedAt: null, job: null,
     containers: [{ name: container, image: container === 'postgres' ? 'ghcr.io/cloudnative-pg/postgresql:16.4' : 'busybox:1.36', ready: over.ready !== '0/1', state: 'running', stateReason: '',
       restartCount: over.restarts ?? 0, lastState: null, lastReason: null, lastExitCode: null, exitCode: null, lastStartedAt: null, lastFinishedAt: null, memoryLimit: '2Gi', init: false }],
+    volumes: owner ? [{ name: 'pgdata', claim: name, readOnly: false }] : [],
     ...over,
   });
   const pg = { group: 'postgresql.cnpg.io', kind: 'Cluster', name: 'payments-db' };
@@ -539,7 +592,7 @@ function requireNsLogs(u: MockUser, n: NsDef) {
 on('GET', '/clusters/:c/namespaces/:ns/pods', (c) => {
   clusterGuard(c.params.c);
   const n = findNs(c.params.c, c.params.ns);
-  if (!nsActions(c.user, n.cluster, n.namespace).length) throw denied(decide(c.user, n.cluster, n.namespace, null, null, 'logs'));
+  if (!nsActions(c.user, n.cluster, n.namespace).length) throw denied(decide(c.user, n.cluster, n.namespace, null, null, 'view'));
   return decide(c.user, n.cluster, n.namespace, null, null, 'logs').allowed ? otherPodsFor(n) : [];
 });
 on('GET', '/clusters/:c/namespaces/:ns/pods/:pod/logs/download', (c) => {
@@ -564,7 +617,7 @@ on('GET', '/clusters/:c/namespaces/:ns/events', (c) => {
 on('GET', '/clusters/:c/namespaces/:ns/traffic', (c) => {
   clusterGuard(c.params.c);
   const n = findNs(c.params.c, c.params.ns);
-  const info = decide(c.user, n.cluster, n.namespace, null, null, 'logs');
+  const info = decide(c.user, n.cluster, n.namespace, null, null, 'view');
   if (!info.allowed) throw denied(info);
   return trafficFor(n);
 });
@@ -572,7 +625,7 @@ on('GET', '/clusters/:c/namespaces/:ns/cronjobs', (c) => {
   clusterGuard(c.params.c);
   const n = findNs(c.params.c, c.params.ns);
   const list = n.workloads.filter((w) => w.kind === 'CronJob').map((w) => cronSummary(c.user, n, w));
-  return list.filter((s) => s.access['run-job'].allowed || s.access.logs.allowed || s.access['run-job'].reason === 'outside_window');
+  return list.filter((s) => s.access.view.allowed);
 });
 
 const opId = () => 'op_' + Math.random().toString(36).slice(2, 10);

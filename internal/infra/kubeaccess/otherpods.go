@@ -69,23 +69,9 @@ func (a *Access) ListOtherPods(ctx context.Context, actor application.KubeActor,
 	if err != nil {
 		return nil, a.fail("list pods", cluster, err)
 	}
-	controllers := map[string]*metav1.OwnerReference{} // "ReplicaSet/x", "Job/x"
-	rss, err := c.kube.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
+	lookup, err := a.namespaceControllers(ctx, c, cluster, namespace)
 	if err != nil {
-		return nil, a.fail("list replicasets", cluster, err)
-	}
-	for i := range rss.Items {
-		controllers[replicaSetGK.Kind+"/"+rss.Items[i].Name] = metav1.GetControllerOf(&rss.Items[i])
-	}
-	jobs, err := c.kube.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, a.fail("list jobs", cluster, err)
-	}
-	for i := range jobs.Items {
-		controllers[jobGK.Kind+"/"+jobs.Items[i].Name] = metav1.GetControllerOf(&jobs.Items[i])
-	}
-	lookup := func(gk schema.GroupKind, name string) (*metav1.OwnerReference, error) {
-		return controllers[gk.Kind+"/"+name], nil
+		return nil, err
 	}
 	var out []application.OtherPod
 	for i := range pods.Items {
@@ -107,6 +93,29 @@ func (a *Access) ListOtherPods(ctx context.Context, actor application.KubeActor,
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+// namespaceControllers lists the namespace's ReplicaSets and Jobs once, for
+// workloadOf to resolve many pods in memory.
+func (a *Access) namespaceControllers(ctx context.Context, c *clients, cluster, namespace string) (controllerOfFunc, error) {
+	controllers := map[string]*metav1.OwnerReference{} // "ReplicaSet/x", "Job/x"
+	rss, err := c.kube.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, a.fail("list replicasets", cluster, err)
+	}
+	for i := range rss.Items {
+		controllers[replicaSetGK.Kind+"/"+rss.Items[i].Name] = metav1.GetControllerOf(&rss.Items[i])
+	}
+	jobs, err := c.kube.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, a.fail("list jobs", cluster, err)
+	}
+	for i := range jobs.Items {
+		controllers[jobGK.Kind+"/"+jobs.Items[i].Name] = metav1.GetControllerOf(&jobs.Items[i])
+	}
+	return func(gk schema.GroupKind, name string) (*metav1.OwnerReference, error) {
+		return controllers[gk.Kind+"/"+name], nil
+	}, nil
 }
 
 // verifyOtherPod reads the pod and checks that no workload owns it.

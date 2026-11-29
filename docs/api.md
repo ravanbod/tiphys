@@ -15,7 +15,7 @@ Contract between `web/` and the Go portal. The frontend is served by the portal 
 - Lists are returned as plain arrays unless stated (audit uses a cursor).
 
 ```ts
-type Action = 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback'; // sync, rollback: a whole Argo CD application; workload access maps hold the other four
+type Action = 'view' | 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback'; // sync, rollback: a whole Argo CD application; workload access maps hold the other five. Every action includes view; time windows refuse view (422)
 type Role = 'user' | 'auditor' | 'admin';
 type WorkloadKind = 'Deployment' | 'StatefulSet' | 'DaemonSet' | 'Rollout' | 'CronJob';
 type DenyReason =
@@ -80,12 +80,14 @@ Path segment `{kind}` is lowercase plural: `deployments | statefulsets | daemons
 | GET | `/namespaces` | `NamespaceSummary[]` — for "By namespace" grouping: namespaces read from the usable clusters and those the user's grants name on registered clusters, limited to those the user holds a grant for (admins: all non-protected). `apps`/`argoProjects` annotate them; Argo never adds a namespace. |
 | GET | `/clusters/{c}/namespaces/{ns}/workloads` | `WorkloadSummary[]` the user can use (live from Kubernetes). |
 | GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}` | `WorkloadDetail` |
-| GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/pods` | `Pod[]` (needs `logs`) |
+| GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/pods` | `Pod[]` (needs `view`) |
+| GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/volumes` | `VolumeClaim[]` (needs `view`): the PVCs the template or the pods name, generic ephemeral volumes' and, for a StatefulSet, every claim of its claim templates (also without a pod), sorted by name with ordinals in order. 409 `volumes_unavailable` on a cluster whose connector chart cannot read PVCs. |
 | GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/events` | `K8sEvent[]` (needs `logs`) |
 | GET | `/clusters/{c}/namespaces/{ns}/events` | `K8sEvent[]`: the newest 200 events of every object in the namespace, newest first. Needs `logs` on the whole namespace (a namespace or Argo project grant; a grant on single workloads gives 403, use the workload's `/events`). |
 | GET | `/clusters/{c}/namespaces/{ns}/pods` | `OtherPod[]`: the pods whose owner chain leads to no workload (an operator's pods such as CloudNativePG instances, bare pods, pods of a Job no CronJob owns), sorted by owner, then name. `interface OtherPod extends Pod { owner: { group: string; kind: string; name: string } \| null }` (`owner` is the pod's controller). Needs a grant in the namespace (403 otherwise, like `.../workloads`); without `logs` on the whole namespace the list is empty, since a grant on single workloads cannot cover these pods. |
 | GET | `/clusters/{c}/namespaces/{ns}/pods/{pod}/logs/download?…` | Like a workload pod's log download, for an `OtherPod`. Needs `logs` on the whole namespace; a workload's pod gives 403 `pod_in_workload` (read it as the workload's). Audited with the pod and no workload. |
-| GET | `/clusters/{c}/namespaces/{ns}/traffic` | `TrafficGraph`: how traffic from outside reaches the namespace's pods, like Argo CD's network view. Needs `logs` on the whole namespace (same rule as `/events`). `interface TrafficGraph { nodes: TrafficNode[]; edges: TrafficEdge[] }`, `interface TrafficNode { id: string; kind: string; namespace: string; name: string; details: string[]; ready: number; total: number; problem: string }` (`id` is `Kind/namespace/name`; `kind` is `Address` (no namespace), `Gateway`, `Waypoint` (an Istio ambient waypoint), `Ingress`, `HTTPRoute`, `GRPCRoute`, `Service`, a workload kind, `ReplicaSet`, `Job` or `Pod`; `ready`/`total` count running pods behind a Service or workload; `problem` is empty unless traffic may not get through; every Service of the namespace is a node; what no `Address`, `Gateway`, `Ingress` or Service whose details say `LoadBalancer` or `NodePort` leads to is reachable only inside the cluster), `interface TrafficEdge { from: string; to: string; labels: string[] }` (labels: host and path, route matches, listener). |
+| GET | `/clusters/{c}/namespaces/{ns}/volumes` | `NamespaceClaim[]`: every PVC of the namespace with what uses it, sorted by name with ordinals in order, plus `Missing` ones pods name. Needs `view` on the whole namespace (a grant on single workloads gives 403). `interface NamespaceClaim extends VolumeClaim { owners: { workload: { kind: WorkloadKind; name: string } \| null; other: { group: string; kind: string; name: string } \| null; pods: string[] }[] }`: the workloads whose pods mount it or (StatefulSet) whose claim templates made it, and for pods of no workload their controller (`other`), or neither for a bare pod; `pods` are its pods mounting the claim (empty for a StatefulSet's unmounted claim); `owners` is empty when nothing uses it. 409 `volumes_unavailable` like a workload's `/volumes`. |
+| GET | `/clusters/{c}/namespaces/{ns}/traffic` | `TrafficGraph`: how traffic from outside reaches the namespace's pods, like Argo CD's network view. Needs `view` on the whole namespace, so a grant on single workloads is not enough. `interface TrafficGraph { nodes: TrafficNode[]; edges: TrafficEdge[] }`, `interface TrafficNode { id: string; kind: string; namespace: string; name: string; details: string[]; ready: number; total: number; problem: string }` (`id` is `Kind/namespace/name`; `kind` is `Address` (no namespace), `Gateway`, `Waypoint` (an Istio ambient waypoint), `Ingress`, `HTTPRoute`, `GRPCRoute`, `Service`, a workload kind, `ReplicaSet`, `Job` or `Pod`; `ready`/`total` count running pods behind a Service or workload; `problem` is empty unless traffic may not get through; every Service of the namespace is a node; what no `Address`, `Gateway`, `Ingress` or Service whose details say `LoadBalancer` or `NodePort` leads to is reachable only inside the cluster), `interface TrafficEdge { from: string; to: string; labels: string[] }` (labels: host and path, route matches, listener). |
 | GET | `/clusters/{c}/namespaces/{ns}/access?kind=&name=` | `AccessGrant[]` ("Who has access" for developers): unexpired grants reaching the namespace, or the workload when `kind` (e.g. `Deployment`) and `name` are given. Same check as listing the namespace / opening the workload; 403 otherwise. `interface AccessGrant { id: number; holder: { kind: 'team' \| 'user'; id: number; name: string; members: string[] }; scope: ScopeView; actions: Action[]; expiresAt: string \| null }` (no note or author; `members` are a team's enabled members). Admins and auditors use `/admin/grants/covering`. |
 | GET | `/clusters/{c}/namespaces/{ns}/apps` | `NamespaceApp[]` — Argo CD applications deploying to the namespace (destination or any resource there), from the Argo cache (≤60 s old). Same check as listing the namespace; 403 otherwise. |
 | GET | `/clusters/{c}/namespaces/{ns}/cronjobs` | `CronJobSummary[]` incl. recent jobs (user needs `run-job` or `logs` on at least one CronJob; list is filtered to allowed ones) |
@@ -193,8 +195,9 @@ interface WorkloadDetail extends WorkloadSummary {
   argoApp: string | null;
   strategy: string; updated: number; available: number;
   images: string[]; createdAt: string; lastRolloutAt: string | null;
-  cronJobCount: number;
   podDelete: boolean;  // the cluster's privilege check found tiphys-pod-delete-only and the kind is not CronJob: offer Delete pod
+  volumeClaims: boolean; // the pod template mounts PVCs or the StatefulSet has claim templates: the pods show their PVCs
+  namespaceView: boolean; // view on the whole namespace: link PVCs to the namespace's Volumes tab
 }
 
 interface Pod {
@@ -207,6 +210,16 @@ interface Pod {
     exitCode: number | null;  // of the current state when terminated (a finished Job pod)
     lastStartedAt: string | null; lastFinishedAt: string | null; memoryLimit: string | null; init: boolean;
   }[];
+  volumes: { name: string; claim: string; readOnly: boolean }[];  // PVC-backed; a generic ephemeral volume's claim is <pod>-<volume>
+}
+
+interface VolumeClaim {
+  name: string;
+  phase: string;  // Bound | Pending | Lost | Terminating; Missing: a pod or the template names a PVC that does not exist
+  requested: string | null; capacity: string | null /* until bound */; accessModes: string[] /* ReadWriteOnce, ... */;
+  storageClass: string | null; volumeMode: string | null; resizing: boolean;
+  mountedBy: { pod: string; volume: string; readOnly: boolean }[];  // empty for a StatefulSet's claim left by a scale-down
+  createdAt: string | null;
 }
 
 interface K8sEvent {
@@ -284,14 +297,15 @@ Server → client control messages:
 ```ts
 type ServerControl =
   | { type: 'ready'; sessionId?: string; startedAt: string; closesAt: string | null; idleTimeoutSeconds?: number; maxDurationSeconds?: number; environment: string; breakGlassId: number | null }
-  | { type: 'warning'; code: 'closing_soon'; closesAt: string; reason: string /* outside_window | holiday | grant_expired | break_glass_ended | max_duration */; message: string }
+  | { type: 'warning'; code: 'closing_soon'; closesAt: string; reason: string /* outside_window | holiday | grant_expired | break_glass_ended | max_duration | idle_timeout | portal_restart */; message: string }
+  | { type: 'warning_cleared'; reason: 'idle_timeout' }    // exec: input withdrew the idle warning
   | { type: 'closes_at'; closesAt: string | null }       // re-evaluation moved the deadline
   | { type: 'truncated' }                                 // log tail dropped data
   | { type: 'end'; reason: EndReason; message: string };  // followed by a normal close
 type EndReason =
   | 'client_closed' | 'process_exited' | 'idle_timeout' | 'max_duration' | 'outside_window' | 'holiday'
   | 'grant_revoked' | 'grant_expired' | 'user_disabled' | 'role_changed' | 'terminated_by_admin'
-  | 'break_glass_ended' | 'recording_failed' | 'cluster_error' | 'portal_restart' | 'denied';
+  | 'break_glass_ended' | 'recording_failed' | 'cluster_error' | 'portal_restart' | 'abandoned' | 'denied';
 ```
 
 Client → server control messages (exec only): `{ type: 'resize', cols: number, rows: number }`, `{ type: 'ping' }`. Origin, CSRF and login failures are rejected **before the upgrade** as normal HTTP errors. Everything else that stops a stream from opening (denied by `Decide`, protected namespace, recording storage unavailable, pod not in workload, cluster error) is returned **after** the upgrade, because browsers cannot read the status or body of a rejected WebSocket handshake: the server sends one `end` message and closes with code 1008. The `end` message then carries `reason` (`denied`, `recording_failed` or `cluster_error`), `code` (`denied`, `recording_unavailable`, `pod_not_in_workload`, `invalid`, `forbidden_role`, `not_found`, `cluster_error`; for debug also `debug_unavailable` — the cluster lacks the chart's debug policy — and `debug_failed` — the cluster refused or could not start the container, `message` says why), `message`, and for `denied` a `decision: DecisionInfo` with `reopensAt` / `closesAt`. Nothing was opened on the cluster and the refusal is audited.
