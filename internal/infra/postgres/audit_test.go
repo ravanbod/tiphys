@@ -124,7 +124,7 @@ func TestAuditList(t *testing.T) {
 	check("limit", application.AuditFilter{Limit: 2}, login, denied)
 	check("page 2", application.AuditFilter{Limit: 2, BeforeID: ids[denied]}, exec, logs)
 
-	// Admin changes by details.entity and details.id.
+	// Admin changes by details.entity, details.id and details.operation.
 	var changes []int64
 	for _, d := range []map[string]any{
 		{"entity": "team", "operation": "update", "id": 12},
@@ -143,6 +143,8 @@ func TestAuditList(t *testing.T) {
 		"entity":        {application.AuditFilter{Entity: "team"}, []int64{changes[1], changes[0]}},
 		"id":            {application.AuditFilter{EntityID: "12"}, []int64{changes[2], changes[0]}},
 		"no such id":    {application.AuditFilter{Entity: "team", EntityID: "1"}, nil},
+		"operation":     {application.AuditFilter{Operation: "create"}, []int64{changes[2], changes[1]}},
+		"entity and op": {application.AuditFilter{Entity: "grant", Operation: "create"}, []int64{changes[2]}},
 	} {
 		if got := list(c.flt); !slices.Equal(got, c.want) {
 			t.Fatalf("%s: got %v want %v", name, got, c.want)
@@ -293,7 +295,7 @@ func TestMigrate(t *testing.T) {
 
 	var version int64
 	must(t, f.owner.QueryRow(f.ctx, `SELECT max(version_id) FROM goose_db_version`).Scan(&version))
-	if version != 14 {
+	if version != 15 {
 		t.Fatalf("version %d", version)
 	}
 	// The app role keeps working after a second migration run.

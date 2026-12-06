@@ -529,9 +529,9 @@ Each step is built, tested and committed on its own:
 
 - **Jump hosts:** the reserved `jump` field; `sshaccess` dials through the jump
   host with its own certificate.
-- **File transfer** (Kubernetes and hosts): separate `file-download` and
-  `file-upload` actions, one `FileTransferService`, a copy of each file in
-  MinIO (`transfers/…`, Object Lock) and its hash in the audit; on hosts over
+- **File transfer on hosts**: Kubernetes has it (`file-download` and
+  `file-upload`, `FileTransferService`, a copy of each file in MinIO under
+  `transfers/…` and its hash in the audit); hosts would reuse the service over
   the `sftp` subsystem.
 - **Typed verbs without a shell:** `logs` (journal of allow-listed units),
   `restart` (allow-listed units), `run-command` (admin-defined runbooks), as a

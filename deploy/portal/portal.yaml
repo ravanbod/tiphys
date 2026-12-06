@@ -109,6 +109,9 @@ spec:
               valueFrom: {secretKeyRef: {name: tiphys-portal-database, key: retention-url}}
           volumeMounts:
             - {name: secrets, mountPath: /secrets/portal, readOnly: true}
+            # File transfers are spooled here: up to 8 at once, each up to the
+            # transfer limit (Settings, default 100 MB).
+            - {name: spool, mountPath: /tmp}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10
@@ -125,6 +128,8 @@ spec:
       volumes:
         - name: secrets
           secret: {secretName: tiphys-portal-secrets}
+        - name: spool
+          emptyDir: {sizeLimit: 1Gi}
 ---
 apiVersion: v1
 kind: Service

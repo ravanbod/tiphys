@@ -971,6 +971,7 @@ type SettingsPatch struct {
 	BreakGlassRequestMaxAgeMin *int
 	ExecMaxSessionMinutes      *int
 	ExecIdleTimeoutMinutes     *int
+	TransferMaxMB              *int
 	RetentionAuditDays         *int
 	RetentionRecordingsDays    *int
 	RocketWebhookURL           *string
@@ -1006,7 +1007,8 @@ func (pt SettingsPatch) apply(v *domain.Settings) []domain.Permission {
 		setInt(&v.BreakGlassDefaultMin, pt.BreakGlassDefaultMin), setInt(&v.BreakGlassMaxMinutes, pt.BreakGlassMaxMinutes),
 		setInt(&v.BreakGlassRequestMaxAgeMin, pt.BreakGlassRequestMaxAgeMin))
 	section(domain.PermSettingsExecWrite,
-		setInt(&v.ExecMaxSessionMinutes, pt.ExecMaxSessionMinutes), setInt(&v.ExecIdleTimeoutMinutes, pt.ExecIdleTimeoutMinutes))
+		setInt(&v.ExecMaxSessionMinutes, pt.ExecMaxSessionMinutes), setInt(&v.ExecIdleTimeoutMinutes, pt.ExecIdleTimeoutMinutes),
+		setInt(&v.TransferMaxMB, pt.TransferMaxMB))
 	section(domain.PermSettingsRetentionWrite,
 		setInt(&v.RetentionAuditDays, pt.RetentionAuditDays), setInt(&v.RetentionRecordingsDays, pt.RetentionRecordingsDays))
 	if pt.RocketEvents != nil {

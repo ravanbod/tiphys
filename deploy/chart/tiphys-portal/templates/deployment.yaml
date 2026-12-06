@@ -62,6 +62,7 @@ spec:
             {{- end }}
           volumeMounts:
             - {name: secrets, mountPath: /secrets/portal, readOnly: true}
+            - {name: spool, mountPath: /tmp}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10
@@ -79,6 +80,8 @@ spec:
       volumes:
         - name: secrets
           secret: {secretName: {{ .Values.secrets.existingSecret }}}
+        - name: spool
+          emptyDir: {sizeLimit: {{ .Values.transferSpool.sizeLimit }}}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

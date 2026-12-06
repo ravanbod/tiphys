@@ -24,6 +24,8 @@ export const ACTION_LABEL: Record<Action, string> = {
   view: 'View',
   logs: 'Logs',
   exec: 'Exec',
+  'file-download': 'Download file',
+  'file-upload': 'Upload file',
   restart: 'Restart',
   'run-job': 'Run now',
   sync: 'Sync',
@@ -40,7 +42,7 @@ export function usableActions(actions: Action[]): Action[] {
   return actions.length > 1 ? actions.filter((a) => a !== 'view') : actions;
 }
 
-const ACTION_NOUN: Record<Action, string> = { view: 'view', logs: 'logs', exec: 'exec', restart: 'restart', 'run-job': 'run', sync: 'sync', rollback: 'rollback' };
+const ACTION_NOUN: Record<Action, string> = { view: 'view', logs: 'logs', exec: 'exec', 'file-download': 'file download', 'file-upload': 'file upload', restart: 'restart', 'run-job': 'run', sync: 'sync', rollback: 'rollback' };
 
 export const REASON_TEXT: Record<DenyReason, string> = {
   protected_namespace: 'This namespace is not available through the portal.',

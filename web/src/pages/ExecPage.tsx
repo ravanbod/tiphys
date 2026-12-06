@@ -5,6 +5,7 @@ import type { DecisionInfo, ServerControl, WorkloadDetail } from '../api';
 import type { StreamHandle } from '../api/ws';
 import { EnvBadge, isProd } from '../components/Badges';
 import { Dialog } from '../components/Dialog';
+import { FilesDialog, filesAction } from '../components/FilesDialog';
 import { ErrorBanner, Loading } from '../components/Feedback';
 import { Icon } from '../components/Icon';
 import { Seg } from '../components/Seg';
@@ -66,6 +67,7 @@ export function ExecPage() {
   // The end dialog covers the terminal; hiding it lets the user read and copy the last output.
   const [endHidden, setEndHidden] = useState(false);
   const [live, setLive] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
   const [bgId, setBgId] = useState<number | null>(null);
   const term = useRef<XTermHandle>(null);
   const handle = useRef<StreamHandle | null>(null);
@@ -191,8 +193,10 @@ export function ExecPage() {
         {!ended && left !== null && (
           <span className="row" style={{ gap: 6 }}><span style={{ color: '#8C97A8' }}>Time left</span><span className="mono" style={{ color: left < 5 * 60_000 ? '#F5C26B' : undefined }}>{fmtCountdown(left)}</span></span>
         )}
+        {filesAction(data) && <button type="button" className="btn tdark sm" onClick={() => setFilesOpen(true)}><Icon name="file" />Files</button>}
         {!ended && <button type="button" className="btn tdark sm" onClick={disconnect}><Icon name="x" />Disconnect</button>}
       </div>
+      {filesOpen && <FilesDialog wl={data} pod={pod} containers={containers.map((c) => c.name)} container={effContainer} onClose={() => setFilesOpen(false)} />}
       {ended && end && endHidden && (
         <div className="termend" role="status">
           <span className={`chip ${end.tone === 'neutral' ? '' : end.tone}`}>Session closed</span>

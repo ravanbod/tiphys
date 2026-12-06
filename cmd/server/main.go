@@ -199,6 +199,10 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 	workloads := application.NewWorkloadService(rootCtx, access, kube, argo, audit, streams, ops, settings, notify, clock, logger)
 	execSvc := application.NewExecService(rootCtx, access, kube, recStore, audit, streams, store, settings, notify, clock, logger)
 	sessions := application.NewSessionService(store, recStore, audit, execSvc)
+	files := application.NewFileTransferService(rootCtx, access, kube, recStore, audit, settings, notify, clock, logger, "")
+	if err := files.CheckSpool(); err != nil {
+		logger.Warn("file transfers will fail: mount a writable volume (an emptyDir) at /tmp or set TMPDIR", zap.Error(err))
+	}
 	breakGlass := application.NewBreakGlassService(store, audit, policy, settings, notify, clock, logger)
 	requests := application.NewAccessRequestService(store, audit, policy, argo, notify, clock)
 	admin := application.NewAdminService(store, audit, policy, settings, notify, auth, streams, access, clock, logger)
@@ -226,7 +230,7 @@ func run(cfg *config.Config, logger *zap.Logger) error {
 
 	// ---- HTTP ----
 	handler := serverhttp.NewHandler(serverhttp.Services{
-		Auth: auth, Access: access, Workloads: workloads, Exec: execSvc, Sessions: sessions, Audit: audit,
+		Auth: auth, Access: access, Workloads: workloads, Exec: execSvc, Files: files, Sessions: sessions, Audit: audit,
 		BreakGlass: breakGlass, Requests: requests, Admin: admin, Clusters: clusters, Argo: argo, Settings: settings,
 		Streams: streams, Policy: policy, Store: store, Kube: kube, Notify: notify,
 	}, serverhttp.Options{PublicURL: cfg.PublicURL, CookieSecure: cfg.CookieSecure, RateLimitPerMinute: cfg.RateLimitPerMinute, WebDir: cfg.WebDir,

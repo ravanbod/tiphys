@@ -9,6 +9,8 @@ const PATHS = {
   chevd: <path d="M3.5 6L8 10.5 12.5 6" />,
   clock: (<><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.3 1.5" /></>),
   down: <path d="M8 2v8M4.5 7L8 10.5 11.5 7M3 13.5h10" />,
+  up: <path d="M8 10.5V2.5M4.5 6L8 2.5 11.5 6M3 13.5h10" />,
+  file: <path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3" />,
   ext: <path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5V13H3V4h3.5" />,
   gear: (<><circle cx="8" cy="8" r="2" /><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" /></>),
   inbox: <path d="M2 9l2-6h8l2 6v4H2zM2 9h4l1 2h2l1-2h4" />,

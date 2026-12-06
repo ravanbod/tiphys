@@ -102,6 +102,9 @@ func (r execSessionRepo) List(ctx context.Context, f application.ExecSessionFilt
 	if f.ActiveOnly {
 		w.add("ended_at IS NULL")
 	}
+	if f.IDs != nil {
+		w.add("id::text = ANY(?)", f.IDs)
+	}
 	if f.EndedOnly {
 		w.add("ended_at IS NOT NULL")
 	}

@@ -323,6 +323,15 @@ func TestStaleExecSessionsClosed(t *testing.T) {
 			t.Fatalf("session %s: %+v %v (want %q)", id, s, err, want)
 		}
 	}
+
+	// Open now lists only what this process holds; the young orphan ("Not
+	// live") shows only in the full list.
+	if status, l := admin.list("/api/v1/sessions?status=active"); status != 200 || len(l) != 1 || l[0]["id"] != liveID || l[0]["active"] != true {
+		t.Fatalf("open now: %d %v", status, l)
+	}
+	if _, l := admin.list("/api/v1/sessions"); len(l) != 3 || l[0]["id"] != young || l[0]["active"] != false {
+		t.Fatalf("all: %v", l)
+	}
 	ws.conn.Close()
 	<-ws.closed
 }

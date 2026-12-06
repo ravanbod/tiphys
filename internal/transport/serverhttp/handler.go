@@ -12,6 +12,7 @@ type Services struct {
 	Access     *application.AccessService
 	Workloads  *application.WorkloadService
 	Exec       *application.ExecService
+	Files      *application.FileTransferService
 	Sessions   *application.SessionService
 	Audit      *application.AuditService
 	BreakGlass *application.BreakGlassService

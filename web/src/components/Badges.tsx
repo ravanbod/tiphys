@@ -5,9 +5,9 @@ export function isProd(env: string | null | undefined): boolean {
   return (env ?? '').toLowerCase() === 'prod' || (env ?? '').toLowerCase() === 'production';
 }
 
-export function EnvBadge({ env }: { env: string | null | undefined }) {
+export function EnvBadge({ env, size = 'sm' }: { env: string | null | undefined; size?: 'sm' | 'md' }) {
   if (!env) return <span className="muted">—</span>;
-  return <span className={`env${isProd(env) ? ' prod' : ''}`}>{env}</span>;
+  return <span className={`env${isProd(env) ? ' prod' : ''}${size === 'md' ? ' md' : ''}`}>{env}</span>;
 }
 
 export function Tag({ children }: { children: React.ReactNode }) {

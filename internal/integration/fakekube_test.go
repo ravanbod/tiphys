@@ -29,6 +29,8 @@ type fakeKube struct {
 	debugs    []application.KubeDebugSpec
 	actors    []application.KubeActor
 	watches   []*fakeWatch
+	// files are the containers' files by "pod/container:path".
+	files map[string][]byte
 }
 
 type fakeWatch struct {
@@ -36,7 +38,15 @@ type fakeWatch struct {
 	ch chan application.NamespaceChange
 }
 
-func newFakeKube() *fakeKube { return &fakeKube{} }
+func newFakeKube() *fakeKube { return &fakeKube{files: map[string][]byte{}} }
+
+func fileKey(pod, container, path string) string { return pod + "/" + container + ":" + path }
+
+func (k *fakeKube) setFile(pod, container, path string, data []byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.files[fileKey(pod, container, path)] = data
+}
 
 var _ application.ClusterAccess = (*fakeKube)(nil)
 
@@ -232,6 +242,49 @@ func (k *fakeKube) Exec(_ context.Context, a application.KubeActor, w applicatio
 	k.execs = append(k.execs, f)
 	k.mu.Unlock()
 	return f, nil
+}
+
+func (k *fakeKube) ReadFile(_ context.Context, a application.KubeActor, w application.KubeWorkloadTarget, pod, container, path string, limit int64, dst io.Writer) (int64, error) {
+	k.record(a)
+	if pod != k.podFor(w) {
+		return 0, application.ErrPodNotInWorkload
+	}
+	k.mu.Lock()
+	data, ok := k.files[fileKey(pod, container, path)]
+	k.mu.Unlock()
+	if !ok {
+		return 0, &application.FileError{Reason: "cat: " + path + ": No such file or directory"}
+	}
+	if int64(len(data)) > limit {
+		n, _ := dst.Write(data[:limit])
+		return int64(n), application.ErrFileTooLarge
+	}
+	n, err := dst.Write(data)
+	return int64(n), err
+}
+
+// WriteFile refuses an existing file without overwrite, like the shell's
+// noclobber.
+func (k *fakeKube) WriteFile(_ context.Context, a application.KubeActor, w application.KubeWorkloadTarget, pod, container, path string, size int64, overwrite bool, src io.Reader) error {
+	k.record(a)
+	if pod != k.podFor(w) {
+		return application.ErrPodNotInWorkload
+	}
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) != size {
+		return fmt.Errorf("fake WriteFile: got %d bytes, want %d", len(data), size)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	key := fileKey(pod, container, path)
+	if _, ok := k.files[key]; ok && !overwrite {
+		return &application.FileError{Reason: "sh: can't create " + path + ": File exists"}
+	}
+	k.files[key] = data
+	return nil
 }
 
 // Debug behaves like Exec; target container "broken" fails like a cluster

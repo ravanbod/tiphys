@@ -41,7 +41,8 @@ operator such as External Secrets do it).
 | `ingress.className` | `""` | |
 | `ingress.host` | host of `env.PUBLIC_URL` | |
 | `ingress.tlsSecretName` | `""` | No TLS section when empty |
-| `ingress.annotations` | `{}` | Raise the proxy timeouts: shells, debug sessions and log streams are long-lived WebSockets |
+| `ingress.annotations` | `{}` | Raise the proxy timeouts: shells, debug sessions and log streams are long-lived WebSockets; and the body size for file uploads (ingress-nginx allows 1 MB by default) |
+| `transferSpool.sizeLimit` | `1Gi` | The `/tmp` emptyDir file transfers are spooled on: up to 8 at once, each up to the transfer limit (Settings). The pod is evicted beyond it |
 | `serviceMonitor.enabled`, `.interval`, `.labels` | `false`, `30s`, `{}` | Prometheus Operator |
 | `resources` | requests 100m / 128Mi, limit 512Mi | |
 | `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `imagePullSecrets` | empty | |

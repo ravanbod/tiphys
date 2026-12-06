@@ -30,7 +30,7 @@ import { breakGlassKey, breakGlassOn, breakGlassScheduled } from '../lib/breakGl
 
 /** The server's cap on a batch (application.MaxBatchNamespaces). */
 const MAX_BATCH = 20;
-const ALL_ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
+const ALL_ACTIONS: Action[] = ['view', 'logs', 'exec', 'file-download', 'file-upload', 'restart', 'run-job', 'sync', 'rollback'];
 const DURATIONS: { value: number | 'perm'; label: string; hours: number | null }[] = [
   { value: 1, label: '1 hour', hours: 1 }, { value: 8, label: '8 hours', hours: 8 }, { value: 24, label: '1 day', hours: 24 },
   { value: 168, label: '7 days', hours: 168 }, { value: 'perm', label: 'Permanent', hours: null },

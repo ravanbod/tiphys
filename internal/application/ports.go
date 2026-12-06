@@ -202,6 +202,7 @@ type ExecSessionFilter struct {
 	Namespace   string
 	Environment string
 	ActiveOnly  bool
+	IDs         []string // only these ids; nil ignores it, empty matches nothing
 	EndedOnly   bool
 	BreakGlass  bool
 	From, To    time.Time
@@ -235,13 +236,15 @@ type AuditFilter struct {
 	// BreakGlass keeps only events that ran under some break-glass.
 	BreakGlass bool
 	SessionID  string
-	// Entity and EntityID match an admin change's details.entity and
-	// details.id (e.g. "team" and "12").
-	Entity   string
-	EntityID string
-	Text     string // free-text match on username, pod, workload, reason
-	BeforeID int64  // pagination: events with id < BeforeID
-	Limit    int
+	// Entity, EntityID and Operation match an admin change's
+	// details.entity, details.id and details.operation (e.g. "team", "12",
+	// "update").
+	Entity    string
+	EntityID  string
+	Operation string
+	Text      string // free-text match on username, pod, workload, reason
+	BeforeID  int64  // pagination: events with id < BeforeID
+	Limit     int
 }
 
 // AuditRepository is append-only: the application's database role has only
@@ -834,7 +837,16 @@ var (
 	ErrDebugUnavailable     = errors.New("debug containers are not enabled on this cluster")
 	ErrPodDeleteUnavailable = errors.New("deleting pods is not set up on this cluster")
 	ErrVolumesUnavailable   = errors.New("reading PVCs is not set up on this cluster")
+	ErrFileTooLarge         = errors.New("the file is larger than the transfer limit")
 )
+
+// FileError is returned when the command of a file transfer failed in the
+// container (no such file, a directory, permission denied, no cat or sh in
+// the image). Reason is the container's explanation and is shown to the
+// user.
+type FileError struct{ Reason string }
+
+func (e *FileError) Error() string { return "file transfer: " + e.Reason }
 
 // DebugError is returned when the cluster refused or could not start a debug
 // container (admission, Pod Security, image pull, timeout). Reason is the
@@ -891,6 +903,16 @@ type ClusterAccess interface {
 	// set up for the portal or the cluster; *DebugError when the cluster
 	// refused or could not start the container.
 	Debug(ctx context.Context, actor KubeActor, w KubeWorkloadTarget, pod string, spec KubeDebugSpec, shell string, cols, rows uint16) (ExecStream, error)
+	// ReadFile copies one file of a regular container to dst (`cat`, no
+	// TTY, the path as an argument and never through a shell) and returns
+	// its size. ErrFileTooLarge once more than limit bytes arrived;
+	// *FileError when the container refused.
+	ReadFile(ctx context.Context, actor KubeActor, w KubeWorkloadTarget, pod, container, path string, limit int64, dst io.Writer) (int64, error)
+	// WriteFile writes the size bytes of src to one file of a regular
+	// container (`cat` through /bin/sh, the path as "$1") and checks there
+	// that all of them arrived; without overwrite an existing file is
+	// refused. *FileError when the container refused or got fewer bytes.
+	WriteFile(ctx context.Context, actor KubeActor, w KubeWorkloadTarget, pod, container, path string, size int64, overwrite bool, src io.Reader) error
 	// Restart patches the workload (restartedAt annotation or spec.restartAt).
 	Restart(ctx context.Context, actor KubeActor, w KubeWorkloadTarget) error
 	// DeletePod verifies the pod's owner chain and deletes exactly that pod
@@ -982,6 +1004,17 @@ type RecordingStore interface {
 	PutManifest(ctx context.Context, prefix string, m RecordingMeta, retainUntil time.Time) error
 	// Open returns the concatenation of all segments in order.
 	Open(ctx context.Context, prefix string) (io.ReadCloser, error)
+}
+
+// TransferStore keeps a copy of every transferred file, in the recordings
+// bucket (Object Lock) under transfers/<yyyy>/<mm>/<id>. Its credentials can
+// put and read but not delete.
+type TransferStore interface {
+	// Healthy checks that a copy can be stored; transfers are refused otherwise.
+	Healthy(ctx context.Context) error
+	PutTransfer(ctx context.Context, key string, r io.Reader, size int64, retainUntil time.Time) error
+	// OpenTransfer returns ErrNotFound when there is no copy at key.
+	OpenTransfer(ctx context.Context, key string) (io.ReadCloser, error)
 }
 
 // AuditSink pushes audit events to the copy the portal cannot alter (Loki,

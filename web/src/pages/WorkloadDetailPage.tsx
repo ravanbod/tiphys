@@ -10,6 +10,7 @@ import { ResultStrip, ScheduleText } from '../components/CronJobsPanel';
 import { ErrorBanner, Loading } from '../components/Feedback';
 import { JobsTable } from '../components/JobsTable';
 import { Icon } from '../components/Icon';
+import { FilesDialog, filesAction } from '../components/FilesDialog';
 import { DeletePodDialog, RestartDialog, RunCronDialog } from '../components/OperationDialogs';
 import { Crumbs } from '../components/PageHeader';
 import { WhoHasAccess } from '../components/WhoHasAccess';
@@ -65,6 +66,7 @@ export function WorkloadDetailPage() {
   useSetShellCtx(wl.data ? cluster : undefined, wl.data?.environment);
   const [restart, setRestart] = useState(false);
   const [deletePod, setDeletePod] = useState<string | null>(null);
+  const [filesPod, setFilesPod] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const cron = useCronJobs(cluster, ns, { only: name, enabled: kind === 'CronJob' });
   const cj = cron.data?.find((c) => c.name === name);
@@ -104,7 +106,7 @@ export function WorkloadDetailPage() {
           <div className="row wrap">
             <KindTag kind={d.kind} />
             <h1 className="mono" style={{ margin: 0, fontSize: 20, fontWeight: 600, overflowWrap: 'anywhere' }}>{d.name}</h1>
-            <EnvBadge env={d.environment} />
+            <EnvBadge env={d.environment} size="md" />
             {bgActive && <BreakGlassMark />}
             {closes && <span className="chip warn"><Icon name="clock" size={12} />{closes}</span>}
           </div>
@@ -181,13 +183,13 @@ export function WorkloadDetailPage() {
           ) : (
             <PodsTable
               pods={pods.data} loading={pods.loading && !pods.data} error={pods.error} reload={pods.reload} now={now} selected={selected?.name ?? null}
-              onSelect={setSel} onDelete={setDeletePod} wl={d} claims={volumes.data}
+              onSelect={setSel} onDelete={setDeletePod} onFiles={setFilesPod} wl={d} claims={volumes.data}
             />
           )}
         </div>
 
         {tab === 'pods' && selected && (
-          <PodPanel pod={selected} events={events.data ?? []} claims={volumes.data} claimsError={volumes.error} wl={d} now={now} onClose={() => setSel('')} onDelete={setDeletePod} />
+          <PodPanel pod={selected} events={events.data ?? []} claims={volumes.data} claimsError={volumes.error} wl={d} now={now} onClose={() => setSel('')} onDelete={setDeletePod} onFiles={setFilesPod} />
         )}
       </div>
       {running && (
@@ -198,6 +200,9 @@ export function WorkloadDetailPage() {
         />
       )}
       {restart && <RestartDialog wl={d} onClose={(changed) => { setRestart(false); if (changed) { wl.reload(); pods.reload(); } }} />}
+      {filesPod && (
+        <FilesDialog wl={d} pod={filesPod} containers={podList.find((p) => p.name === filesPod)?.containers.filter((c) => !c.init).map((c) => c.name) ?? []} onClose={() => setFilesPod(null)} />
+      )}
       {deletePod && <DeletePodDialog wl={d} pod={deletePod} onClose={(changed) => {
         setDeletePod(null);
         if (!changed) return;
@@ -208,11 +213,13 @@ export function WorkloadDetailPage() {
   );
 }
 
-function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDelete, wl, claims }: {
-  pods: Pod[] | undefined; loading: boolean; error: unknown; reload: () => void; now: number; selected: string | null; onSelect: (n: string) => void; onDelete: (n: string) => void; wl: WorkloadDetail;
+function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDelete, onFiles, wl, claims }: {
+  pods: Pod[] | undefined; loading: boolean; error: unknown; reload: () => void; now: number; selected: string | null; onSelect: (n: string) => void; onDelete: (n: string) => void;
+  onFiles: (n: string) => void; wl: WorkloadDetail;
   claims: VolumeClaim[] | undefined;
 }) {
   const { debugEnabled } = useAuth().me.settings;
+  const files = filesAction(wl);
   const rows = useAnimatedList(pods, (p) => p.name, (p) => `${p.phase}|${p.ready}|${p.restarts}|${p.lastTermination}`, `${wl.cluster}/${wl.namespace}/${wl.kind}/${wl.name}`);
   if (loading) return <div className="card" style={{ borderTop: 0 }}><div style={{ padding: 16 }}><div className="skel" style={{ width: '80%', marginBottom: 8 }} /><div className="skel" style={{ width: '60%' }} /></div></div>;
   if (error) return <ErrorBanner error={error} onRetry={reload} />;
@@ -239,6 +246,7 @@ function PodsTable({ pods, loading, error, reload, now, selected, onSelect, onDe
                     <ActionButton action="logs" decision={wl.access.logs} label="Logs" icon="list" size="sm" to={logsUrl(loc, p.name)} target={wl.name} hint="none" />
                     <ActionButton action="exec" decision={wl.access.exec} label="Exec" icon="term" size="sm" to={execUrl(loc, p.name)} target={wl.name} hint="none" />
                     {debugEnabled && <ActionButton action="exec" decision={wl.access.exec} label="Debug" icon="bug" size="sm" plain to={execUrl(loc, p.name, undefined, true)} target={wl.name} hint="none" />}
+                    {files && <ActionButton action={files} decision={wl.access[files]} label="Files" icon="file" size="sm" plain onClick={() => onFiles(p.name)} target={wl.name} hint="none" />}
                     {wl.podDelete && <ActionButton action="restart" decision={wl.access.restart} label="Delete" icon="trash" size="sm" plain onClick={() => onDelete(p.name)} target={wl.name} hint="none" />}
                   </span>
                 </td>
@@ -304,10 +312,12 @@ function PodClaims({ pod, claims, wl }: { pod: Pod; claims: VolumeClaim[] | unde
   );
 }
 
-function PodPanel({ pod, events, claims, claimsError, wl, now, onClose, onDelete }: {
+function PodPanel({ pod, events, claims, claimsError, wl, now, onClose, onDelete, onFiles }: {
   pod: Pod; events: K8sEvent[]; claims: VolumeClaim[] | undefined; claimsError: unknown; wl: WorkloadDetail; now: number; onClose: () => void; onDelete: (n: string) => void;
+  onFiles: (n: string) => void;
 }) {
   const { debugEnabled } = useAuth().me.settings;
+  const files = filesAction(wl);
   const loc = { cluster: wl.cluster, namespace: wl.namespace, kind: wl.kind, name: wl.name };
   const podEvents = events.filter((e) => e.object.endsWith(pod.name.replace(`${wl.name}-`, '')) || e.object.includes(pod.name)).slice(0, 5);
   return (
@@ -372,10 +382,11 @@ function PodPanel({ pod, events, claims, claimsError, wl, now, onClose, onDelete
             ))}
           </div>
         </div>
-        <div className="row">
+        <div className="row wrap">
           <ActionButton action="logs" decision={wl.access.logs} label="Logs" icon="list" to={logsUrl(loc, pod.name)} target={wl.name} hint="none" />
           <ActionButton action="exec" decision={wl.access.exec} label="Exec" icon="term" to={execUrl(loc, pod.name)} target={wl.name} hint="none" />
           {debugEnabled && <ActionButton action="exec" decision={wl.access.exec} label="Debug" icon="bug" plain to={execUrl(loc, pod.name, undefined, true)} target={wl.name} hint="none" />}
+          {files && <ActionButton action={files} decision={wl.access[files]} label="Files" icon="file" plain onClick={() => onFiles(pod.name)} target={wl.name} hint="none" />}
           {wl.podDelete && <ActionButton action="restart" decision={wl.access.restart} label="Delete" icon="trash" plain onClick={() => onDelete(pod.name)} target={wl.name} hint="none" />}
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { del, get, patch, post, put, request, requestText } from './client';
+import { del, get, patch, post, put, request, requestFile, requestText, requestUpload } from './client';
 import { kindSegment, qs, seg } from './query';
 import type {
   AccessCheckInput, AccessGrant, ApiTokenInput, ApiTokenView, AccessRequest, Action, AdminOverview, AppSummary, ArgoAppStatus, ArgoDeploy, ArgoDiff, ArgoRollbackPlan, ArgoStatus, ArgoSyncPlan, AuditFilters, AuditPage, BreakGlass, BreakGlassRequest,
@@ -96,6 +96,16 @@ export const api = {
       sinceSeconds: o.sinceSeconds,
       timestamps: o.timestamps || undefined,
     })}`,
+  /** One file of a container; needs file-download. */
+  downloadFile: (r: WorkloadRef, pod: string, container: string, path: string) =>
+    requestFile(`${workloadPath(r)}/pods/${seg(pod)}/file${qs({ container, path })}`),
+  /** Writes one file of a container; needs file-upload. Without overwrite an existing file is refused. */
+  uploadFile: (r: WorkloadRef, pod: string, container: string, path: string, file: Blob, overwrite: boolean) =>
+    requestUpload<{ bytes: number; sha256: string }>(
+      `${workloadPath(r)}/pods/${seg(pod)}/file${qs({ container, path, overwrite: overwrite || undefined })}`, file,
+    ),
+  /** The stored copy of a transferred file, by its audit event (admins and auditors). */
+  auditFileUrl: (eventId: number) => `/api/v1/audit/${eventId}/file`,
   argoProjects: () => get<string[]>('/catalog/argo-projects'),
   catalogClusters: () => get<CatalogCluster[]>('/catalog/clusters'),
   catalogNamespaces: (c: string) => get<string[]>(`/catalog/clusters/${seg(c)}/namespaces`),

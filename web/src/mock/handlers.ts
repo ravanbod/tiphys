@@ -13,6 +13,7 @@ import { ACTIONS } from '../lib/grantForm';
 import { groupRequests } from '../lib/requestBatches';
 import { checkSyncClusterKind, syncClusterKindsError } from '../lib/syncClusterKinds';
 import { terminateSocket } from './sockets';
+import { filePathError } from '../lib/files';
 
 export class MockError extends Error {
   constructor(public status: number, public code: string, message: string, public details?: Record<string, unknown>) {
@@ -244,7 +245,7 @@ on('GET', '/me', (c) => {
     id: c.user.id, username: c.user.username, displayName: c.user.displayName, role: c.user.role,
     teams: c.user.teams, managedTeams: managedTeams(c.user).map((t) => ({ id: t.id, name: t.name })), csrfToken: CSRF, breakGlass: bg,
     breakGlassRequest: d.settings.breakGlassMode === 'off' ? null : pendingBgRequest(c.user.id) ?? null,
-    settings: { breakGlassDefaultMinutes: d.settings.breakGlassDefaultMinutes, breakGlassMaxMinutes: d.settings.breakGlassMaxMinutes, execIdleTimeoutMinutes: d.settings.execIdleTimeoutMinutes, execMaxSessionMinutes: d.settings.execMaxSessionMinutes, clusterRegistration: true, debugEnabled: true, argoUrl: 'https://argocd.example.com', breakGlassMode: d.settings.breakGlassMode, localUsers: true },
+    settings: { breakGlassDefaultMinutes: d.settings.breakGlassDefaultMinutes, breakGlassMaxMinutes: d.settings.breakGlassMaxMinutes, execIdleTimeoutMinutes: d.settings.execIdleTimeoutMinutes, execMaxSessionMinutes: d.settings.execMaxSessionMinutes, transferMaxMB: d.settings.transferMaxMB, clusterRegistration: true, debugEnabled: true, argoUrl: 'https://argocd.example.com', breakGlassMode: d.settings.breakGlassMode, localUsers: true },
     argo: { fetchedAt: iso(d.argo.fetchedAt), ageSeconds: Math.round((Date.now() - d.argo.fetchedAt) / 1000) + (d.argo.stale ? 1200 : 0), stale: d.argo.stale },
   };
   return me;
@@ -565,6 +566,28 @@ on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/pods/:pod/logs/down
   requireAction(c.user, ns, wl, 'logs');
   const lines = Array.from({ length: 200 }, (_, i) => `${new Date(Date.now() - (200 - i) * 1000).toISOString()} INFO mock log line ${i} from ${c.params.pod}`);
   return { __raw: lines.join('\n') + '\n', __type: 'text/plain' };
+});
+// A path ending in "missing" fails like a file the container does not have.
+on('GET', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/pods/:pod/file', (c) => {
+  const { ns, wl } = findWl(c.params.c, c.params.ns, c.params.kind, c.params.name);
+  const path = c.query.get('path') ?? '';
+  const msg = filePathError(path);
+  if (msg) throw invalid({ path: msg }, msg);
+  requireAction(c.user, ns, wl, 'file-download');
+  if (path.endsWith('missing')) throw new MockError(422, 'file_failed', `cat: ${path}: No such file or directory`);
+  return { __raw: `mock contents of ${path} in ${c.params.pod}/${c.query.get('container')}\n`, __type: 'application/octet-stream' };
+});
+// Files whose path ends in "exists" are already in the container.
+on('POST', '/clusters/:c/namespaces/:ns/workloads/:kind/:name/pods/:pod/file', (c) => {
+  const { ns, wl } = findWl(c.params.c, c.params.ns, c.params.kind, c.params.name);
+  const path = c.query.get('path') ?? '';
+  const msg = filePathError(path);
+  if (msg) throw invalid({ path: msg }, msg);
+  requireAction(c.user, ns, wl, 'file-upload');
+  const size = Number(c.body.__size ?? 0);
+  if (size > getDb().settings.transferMaxMB * 1024 * 1024) throw new MockError(413, 'file_too_large', `The file is larger than the transfer limit (${getDb().settings.transferMaxMB} MB).`);
+  if (path.endsWith('exists') && c.query.get('overwrite') !== 'true') throw new MockError(422, 'file_failed', `sh: can't create ${path}: File exists`);
+  return { bytes: size, sha256: '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae' };
 });
 // The prod-1/payments-api namespace runs a CloudNativePG cluster and a bare pod.
 function otherPodsFor(n: NsDef): OtherPod[] {
@@ -993,6 +1016,12 @@ on('POST', '/sessions/:id/terminate', (c) => {
   logAudit(c.user, 'session.terminated', 'exec', 'succeeded', { sessionId: s.id, cluster: s.cluster, namespace: s.namespace, pod: s.pod, environment: s.environment });
   return undefined;
 });
+on('GET', '/audit/:id/file', (c) => {
+  needStaff(c.user);
+  const e = getDb().audit.find((x) => x.id === Number(c.params.id));
+  if (!e || !['file.download', 'file.upload'].includes(e.eventType) || !e.details?.objectKey) throw notFound();
+  return { __raw: `mock stored copy of ${String(e.details?.path)}\n`, __type: 'application/octet-stream' };
+});
 on('GET', '/audit', (c) => {
   needStaff(c.user);
   const q = c.query;
@@ -1001,6 +1030,7 @@ on('GET', '/audit', (c) => {
   eq('username', 'user'); eq('action', 'action'); eq('result', 'result'); eq('cluster', 'cluster'); eq('namespace', 'namespace'); eq('environment', 'environment'); eq('breakGlassId', 'breakGlassId'); eq('sessionId', 'sessionId');
   if (q.get('breakGlass') === 'true') list = list.filter((e) => e.breakGlassId !== null);
   if (q.get('entity')) list = list.filter((e) => e.details?.entity === q.get('entity'));
+  if (q.get('operation')) list = list.filter((e) => e.details?.operation === q.get('operation'));
   if (q.get('entityId')) list = list.filter((e) => e.details?.id !== undefined && String(e.details.id) === q.get('entityId'));
   if (q.get('eventType')) list = list.filter((e) => e.eventType.startsWith(q.get('eventType')!));
   if (q.get('from')) list = list.filter((e) => e.at >= q.get('from')!);
@@ -1371,7 +1401,7 @@ R('/admin/settings', () => getDb().settings);
 R('/admin/settings', (c) => {
   const b = c.body as unknown as SettingsView;
   const f: Record<string, string> = {};
-  for (const k of ['execMaxSessionMinutes', 'execIdleTimeoutMinutes', 'breakGlassDefaultMinutes', 'breakGlassMaxMinutes', 'breakGlassRequestMaxAgeMinutes', 'retentionAuditDays', 'retentionRecordingsDays'] as const) {
+  for (const k of ['execMaxSessionMinutes', 'execIdleTimeoutMinutes', 'transferMaxMB', 'breakGlassDefaultMinutes', 'breakGlassMaxMinutes', 'breakGlassRequestMaxAgeMinutes', 'retentionAuditDays', 'retentionRecordingsDays'] as const) {
     if (!Number.isInteger(b[k]) || b[k] < 1) f[k] = 'Must be a positive whole number.';
   }
   if (!f.breakGlassDefaultMinutes && b.breakGlassDefaultMinutes > b.breakGlassMaxMinutes) f.breakGlassDefaultMinutes = 'Default cannot exceed the maximum.';

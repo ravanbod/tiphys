@@ -119,6 +119,16 @@ graph are matched in memory too); the only selector is
   runs as the fixed `/bin/sh -c '[ -x /bin/bash ] && exec /bin/bash; exec /bin/sh'`,
   so a container without bash gets sh). Output must be
   drained by the caller until `Done`. `Err()` is nil after `Close()`.
+- **ReadFile / WriteFile** (file transfer): the checks of Exec (owner chain,
+  a regular container), a path that is absolute and clean
+  (`domain.ValidFilePath`), then exec without a TTY: `cat -- <path>` to read,
+  `/bin/sh -c '<script>' tiphys-upload <path> <size>` to write: `cat > "$1"`
+  (after `set -C` unless overwriting), then `wc -c` must equal `$2`, since some
+  runtimes close an exec's stdin early and a short file would otherwise pass.
+  The path is only ever an argument. A non-zero exit
+  returns `*FileError` with the command's stderr (≤ 4 KB); ReadFile stops the
+  stream once more than its limit arrived (`ErrFileTooLarge`). No chart change:
+  `pods/exec` is already allowed, and the protected-namespaces policy covers it.
 - **Debug** (needs `WithDebugImage`, else `ErrDebugUnavailable`; also refused
   while the cluster's last privilege check did not find the
   `tiphys-debug-only` VAP): after the checks of Exec, adds one ephemeral
@@ -231,7 +241,8 @@ TIPHYS_TEST_ADMIN_KUBECONFIG=/tmp/admin.kubeconfig \
   go test -count=1 -v -run E2E ./internal/infra/kubeaccess/
 ```
 
-They cover logs, exec (with resize), restart of Deployment, StatefulSet,
+They cover logs, exec (with resize), reading and writing a file (no such file,
+noclobber, overwrite, too large), restart of Deployment, StatefulSet,
 DaemonSet and Rollout with progress, the namespace watch seeing that rollout
 (new and removed pods, started, complete), RunCronJob (owner, annotations, Forbid),
 and the defense-in-depth criteria called directly as `tiphys:user`: image change

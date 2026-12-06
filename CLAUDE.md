@@ -1,9 +1,9 @@
 # tiphys
 
 Brokered access portal: developers log in with Keycloak and read logs, exec,
-restart workloads and trigger CronJobs in Kubernetes without ever holding
-cluster credentials. Authorization lives in the portal's own PostgreSQL;
-every action is audited and every exec session recorded. `spec.md` is the
+move single files, restart workloads and trigger CronJobs in Kubernetes
+without ever holding cluster credentials. Authorization lives in the portal's
+own PostgreSQL; every action is audited and every exec session recorded. `spec.md` is the
 behavior spec, `tiphys-design/` the visual design, `docs/api.md` the HTTP
 contract between `web/` and the Go server.
 
@@ -46,10 +46,10 @@ Application services: `PolicyService` (immutable snapshot of users, teams,
 grants, rules, Argo data; reloaded after every change and every 5 s),
 `AccessService` (wraps `domain.Decide`, audits denials), `AuditService`,
 `WorkloadService` (list/logs/restart/run-job), `ExecService` (recorded
-sessions), `StreamManager` (re-evaluates open streams), `AuthService`,
-`AdminService`, `ClusterService` (health + privilege monitor),
-`BreakGlassService`, `AccessRequestService`, `NotificationService`,
-`MaintenanceService`.
+sessions), `FileTransferService` (one-file download/upload), `StreamManager`
+(re-evaluates open streams), `AuthService`, `AdminService`, `ClusterService`
+(health + privilege monitor), `BreakGlassService`, `AccessRequestService`,
+`NotificationService`, `MaintenanceService`.
 
 ## Design rules
 
@@ -133,6 +133,15 @@ Details live in `spec.md` and `docs/`; these are the rules easy to break.
   `kubeaccess.Debug`), authorized and recorded as exec and never removed. Off
   without `DEBUG_IMAGE` or on clusters lacking the chart's `tiphys-debug-only`
   VAP.
+- **File transfer** (`FileTransferService`, `kubeaccess.ReadFile`/`WriteFile`):
+  actions `file-download` and `file-upload`, not part of `exec`, time-limited
+  like it. `cat -- <path>` / `sh -c 'set -C; cat > "$1"'` without a TTY, the
+  path only as an argument (`domain.ValidFilePath`); an upload checks with
+  `wc -c` that every byte arrived (runtimes may close exec stdin early). The file is spooled in
+  `/tmp` (an emptyDir), its copy stored in the recordings bucket
+  (`transfers/<yyyy>/<mm>/<id>`) before the user or the container gets it; a
+  dead MinIO refuses the transfer. Limit `transfer.max_mb` (default 100), 2
+  per user and 8 per pod at once. Staff read copies via `GET /audit/{id}/file`.
 - **Exec recording**: 30 s segments, segment 0 written at start (a dead MinIO
   refuses the session); a failed flush ends it with `recording_failed`.
 - **Stale exec sessions**: `MaintenanceService.StaleSessions` (every 5 min)

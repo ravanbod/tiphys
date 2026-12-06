@@ -103,6 +103,8 @@ type meSettingsDTO struct {
 	BreakGlassMaxMinutes     int                   `json:"breakGlassMaxMinutes"`
 	ExecIdleTimeoutMinutes   int                   `json:"execIdleTimeoutMinutes"`
 	ExecMaxSessionMinutes    int                   `json:"execMaxSessionMinutes"`
+	// TransferMaxMB caps one file download or upload.
+	TransferMaxMB int `json:"transferMaxMB"`
 	// ClusterRegistration is true when clusters can be added from the UI.
 	ClusterRegistration bool `json:"clusterRegistration"`
 	// DebugEnabled is true when the portal offers debug containers (DEBUG_IMAGE).
@@ -874,11 +876,13 @@ func toOverride(o domain.EnvironmentOverride) overrideDTO {
 }
 
 type settingsDTO struct {
-	BreakGlassMode           domain.BreakGlassMode `json:"breakGlassMode"`
-	ExecMaxSessionMinutes    int                   `json:"execMaxSessionMinutes"`
-	ExecIdleTimeoutMinutes   int                   `json:"execIdleTimeoutMinutes"`
-	BreakGlassDefaultMinutes int                   `json:"breakGlassDefaultMinutes"`
-	BreakGlassMaxMinutes     int                   `json:"breakGlassMaxMinutes"`
+	BreakGlassMode         domain.BreakGlassMode `json:"breakGlassMode"`
+	ExecMaxSessionMinutes  int                   `json:"execMaxSessionMinutes"`
+	ExecIdleTimeoutMinutes int                   `json:"execIdleTimeoutMinutes"`
+	// TransferMaxMB is optional on PUT: left out, the stored value is kept.
+	TransferMaxMB            *int `json:"transferMaxMB"`
+	BreakGlassDefaultMinutes int  `json:"breakGlassDefaultMinutes"`
+	BreakGlassMaxMinutes     int  `json:"breakGlassMaxMinutes"`
 	// BreakGlassRequestMaxAgeMinutes is how long a break-glass request may stay pending.
 	BreakGlassRequestMaxAgeMinutes int       `json:"breakGlassRequestMaxAgeMinutes"`
 	RetentionAuditDays             int       `json:"retentionAuditDays"`
@@ -906,7 +910,8 @@ func toSettings(s domain.Settings, maskWebhook bool) settingsDTO {
 	if maskWebhook && url != "" {
 		url = maskURL(url)
 	}
-	return settingsDTO{ExecMaxSessionMinutes: s.ExecMaxSessionMinutes, ExecIdleTimeoutMinutes: s.ExecIdleTimeoutMinutes,
+	transferMax := s.TransferMaxMB
+	return settingsDTO{ExecMaxSessionMinutes: s.ExecMaxSessionMinutes, ExecIdleTimeoutMinutes: s.ExecIdleTimeoutMinutes, TransferMaxMB: &transferMax,
 		BreakGlassMode: s.BreakGlassMode, BreakGlassDefaultMinutes: s.BreakGlassDefaultMin, BreakGlassMaxMinutes: s.BreakGlassMaxMinutes,
 		BreakGlassRequestMaxAgeMinutes: s.BreakGlassRequestMaxAgeMin,
 		RetentionAuditDays:             s.RetentionAuditDays, RetentionRecordingsDays: s.RetentionRecordingsDays,
@@ -936,6 +941,10 @@ func (d settingsDTO) toDomain(current domain.Settings) domain.Settings {
 	}
 	for _, e := range domain.AllNotificationEvents {
 		s.Rocket.Events[e] = d.Rocket.Events[string(e)]
+	}
+	s.TransferMaxMB = current.TransferMaxMB
+	if d.TransferMaxMB != nil {
+		s.TransferMaxMB = *d.TransferMaxMB
 	}
 	s.ArgoSyncClusterKinds = current.ArgoSyncClusterKinds
 	if d.ArgoSyncClusterKinds != nil {
@@ -1211,6 +1220,7 @@ type settingsPatchDTO struct {
 	BreakGlassRequestMaxAgeMinutes *int                   `json:"breakGlassRequestMaxAgeMinutes"`
 	ExecMaxSessionMinutes          *int                   `json:"execMaxSessionMinutes"`
 	ExecIdleTimeoutMinutes         *int                   `json:"execIdleTimeoutMinutes"`
+	TransferMaxMB                  *int                   `json:"transferMaxMB"`
 	RetentionAuditDays             *int                   `json:"retentionAuditDays"`
 	RetentionRecordingsDays        *int                   `json:"retentionRecordingsDays"`
 	Rocket                         *struct {
@@ -1225,6 +1235,7 @@ func (d settingsPatchDTO) toPatch() application.SettingsPatch {
 		BreakGlassMode: d.BreakGlassMode, BreakGlassDefaultMin: d.BreakGlassDefaultMinutes, BreakGlassMaxMinutes: d.BreakGlassMaxMinutes,
 		BreakGlassRequestMaxAgeMin: d.BreakGlassRequestMaxAgeMinutes,
 		ExecMaxSessionMinutes:      d.ExecMaxSessionMinutes, ExecIdleTimeoutMinutes: d.ExecIdleTimeoutMinutes,
+		TransferMaxMB:      d.TransferMaxMB,
 		RetentionAuditDays: d.RetentionAuditDays, RetentionRecordingsDays: d.RetentionRecordingsDays,
 	}
 	if r := d.Rocket; r != nil {

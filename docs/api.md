@@ -10,12 +10,12 @@ Contract between `web/` and the Go portal. The frontend is served by the portal 
 - Errors: HTTP status + body `{"error": {"code": string, "message": string, "details"?: object}}`.
   - `401 unauthenticated` → frontend redirects to `/auth/login?next=<path>`, or to the login page `/login?next=<path>` when `GET /auth/options` says `localLogin`.
   - `403 denied` → authorization decision; `details` is a `DecisionInfo` (below), so the UI can show the reason, `reopensAt` and `closesAt`.
-  - `403 forbidden_role` → role does not allow the endpoint. `403 token_not_allowed` → an API token on a route outside the token routes; `403 missing_permission` (`details.permission`) → the token lacks the permission. `403 break_glass_disabled` → break-glass is turned off in the settings. `409 break_glass_approval_required` → `POST /break-glass` in mode `approval`: request it instead. `409 auto_sync_enabled` → a rollback of an app that syncs automatically (Argo CD refuses it). `404 not_found`. `409 conflict` (`409 last_admin` when a change would leave no active admin). `422 invalid` (`details.fields?: Record<string,string>`). `429 rate_limited`. `502 cluster_error` (cluster unreachable/forbidden). `502 argo_error` (Argo CD unreachable or refused a sync). `503 recording_unavailable` (exec refused because MinIO is down).
+  - `403 forbidden_role` → role does not allow the endpoint. `403 token_not_allowed` → an API token on a route outside the token routes; `403 missing_permission` (`details.permission`) → the token lacks the permission. `403 break_glass_disabled` → break-glass is turned off in the settings. `409 break_glass_approval_required` → `POST /break-glass` in mode `approval`: request it instead. `409 auto_sync_enabled` → a rollback of an app that syncs automatically (Argo CD refuses it). `404 not_found`. `409 conflict` (`409 last_admin` when a change would leave no active admin). `422 invalid` (`details.fields?: Record<string,string>`). `429 rate_limited`. `502 cluster_error` (cluster unreachable/forbidden). `502 argo_error` (Argo CD unreachable or refused a sync). `503 recording_unavailable` (exec refused because MinIO is down). `503 copy_storage_unavailable` (a file transfer refused because its copy cannot be stored). `503 spool_unavailable` (the portal cannot write its spool directory, `/tmp`). `413 file_too_large` (a file over the transfer limit). `422 file_failed` (the container refused a file transfer; `message` is its own).
 - Health: `GET /healthz`, `GET /readyz` (no auth). Metrics are on a separate port.
 - Lists are returned as plain arrays unless stated (audit uses a cursor).
 
 ```ts
-type Action = 'view' | 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback'; // sync, rollback: a whole Argo CD application; workload access maps hold the other five. Every action includes view; time windows refuse view (422)
+type Action = 'view' | 'logs' | 'exec' | 'file-download' | 'file-upload' | 'restart' | 'run-job' | 'sync' | 'rollback'; // sync, rollback: a whole Argo CD application; workload access maps hold the other seven. exec does not include the file actions. Every action includes view; time windows refuse view (422)
 type Role = 'user' | 'auditor' | 'admin';
 type WorkloadKind = 'Deployment' | 'StatefulSet' | 'DaemonSet' | 'Rollout' | 'CronJob';
 type DenyReason =
@@ -58,7 +58,7 @@ interface Me {
   csrfToken: string;
   breakGlass: BreakGlass | null;     // active or scheduled one, if any
   breakGlassRequest: BreakGlassRequest | null; // own pending request (mode approval), if any; the UI polls /me while it is set
-  settings: { breakGlassMode: 'off' | 'self' | 'approval'; breakGlassDefaultMinutes: number; breakGlassMaxMinutes: number; execIdleTimeoutMinutes: number; execMaxSessionMinutes: number; clusterRegistration: boolean; debugEnabled: boolean; argoUrl: string /* Argo CD in the browser (ARGO_PUBLIC_URL), for app links */; localUsers: boolean /* LOCAL_USERS_ENABLED */ };
+  settings: { breakGlassMode: 'off' | 'self' | 'approval'; breakGlassDefaultMinutes: number; breakGlassMaxMinutes: number; execIdleTimeoutMinutes: number; execMaxSessionMinutes: number; transferMaxMB: number; clusterRegistration: boolean; debugEnabled: boolean; argoUrl: string /* Argo CD in the browser (ARGO_PUBLIC_URL), for app links */; localUsers: boolean /* LOCAL_USERS_ENABLED */ };
   argo: { fetchedAt: string | null; ageSeconds: number | null; stale: boolean };  // stale => project-scoped grants do not match
 }
 
@@ -104,6 +104,8 @@ Path segment `{kind}` is lowercase plural: `deployments | statefulsets | daemons
 | GET | `/operations/{id}/stream` | Server-Sent Events for restart / run / sync progress (see below). Only the operation's owner or an admin. |
 | GET | `/live?ns={cluster}/{namespace}&ns=...` | Server-Sent Events: what changes in 1–10 namespaces (see below). `422` for a bad or missing `ns`, `429 rate_limited` over 8 open streams per user. |
 | GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/pods/{pod}/logs/download?container=&previous=&tailLines=&sinceSeconds=&timestamps=` | `text/plain` attachment, capped at 50 MB. Header `X-Tiphys-Truncated: true` when capped. Needs `logs`. |
+| GET | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/pods/{pod}/file?container=&path=` | One file of a regular container as an `application/octet-stream` attachment named after the path, with `Content-Length` and `X-Tiphys-Sha256`. Needs `file-download`. The portal reads the whole file and stores its copy before sending (see spec, File transfer). `container` is required; `path` absolute and clean (422 `invalid`). 413 `file_too_large` over `transferMaxMB`; 422 `file_failed` when the container refuses (`message`: e.g. `cat: /x: No such file or directory`); 503 `copy_storage_unavailable`; 429 `rate_limited` over 2 transfers per user or 8 in the portal. Audited as `file.download` (started with `path`, `transferId`; then the outcome with `bytes`, `sha256`, `objectKey`). |
+| POST | `/clusters/{c}/namespaces/{ns}/workloads/{kind}/{name}/pods/{pod}/file?container=&path=&overwrite=` | The raw request body (`application/octet-stream`) written to one file of a regular container → `{ bytes: number; sha256: string }`. Needs `file-upload`. Without `overwrite=true` an existing file is refused (422 `file_failed`). Other errors and the audit (`file.upload`, plus `overwrite`) as for the download; the copy is stored before the container is written, so even a refused upload keeps it. |
 | GET | `/catalog/argo-projects` | `string[]` (any logged-in user, for pickers and the request form). |
 | GET | `/catalog/clusters` | `{ name, environment }[]`. Protected clusters (`tiphys/protected`) are listed for admins only. |
 | GET | `/catalog/clusters/{c}/namespaces` | `string[]` — namespaces read from the cluster itself, protected ones removed; empty when the cluster cannot be read, and for non-admins on a protected cluster. Cached for 30 s. |
@@ -387,12 +389,13 @@ interface AccessRequest {
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/sessions?user=&cluster=&namespace=&environment=&status=active\|ended&breakGlass=true&from=&to=&limit=&before=` | `ExecSessionView[]` newest first (`before` = ISO start time for paging) |
+| GET | `/sessions?user=&cluster=&namespace=&environment=&status=active\|ended&breakGlass=true&from=&to=&limit=&before=` | `ExecSessionView[]` newest first (`before` = ISO start time for paging). `status=active` lists only the sessions this portal process holds (`active: true`); rows still open in the database but held by no process (shown "Not live") appear only without it |
 | GET | `/sessions/{id}` | `ExecSessionView & { commands: { at: string; offsetSeconds: number; text: string }[] }` — command list is best-effort |
 | GET | `/sessions/{id}/recording` | asciicast v2 (`application/x-asciicast`), assembled from the segments. Writing this read is itself audited. |
 | POST | `/sessions/{id}/terminate` | admin. 204. Stream ends within 5 s. |
-| GET | `/audit?from=&to=&user=&eventType=&action=&result=&cluster=&namespace=&environment=&breakGlassId=&breakGlass=true&sessionId=&entity=&entityId=&q=&limit=50&cursor=` | `{ items: AuditEvent[]; nextCursor: string \| null }`. `breakGlass=true` keeps only events under some break-glass (`breakGlassId` names one). `entity`/`entityId` match an admin change's `details.entity`/`details.id` (e.g. `entity=team&entityId=12`, the Teams page's change history). |
+| GET | `/audit?from=&to=&user=&eventType=&action=&result=&cluster=&namespace=&environment=&breakGlassId=&breakGlass=true&sessionId=&entity=&entityId=&operation=&q=&limit=50&cursor=` | `{ items: AuditEvent[]; nextCursor: string \| null }`. `breakGlass=true` keeps only events under some break-glass (`breakGlassId` names one). `entity`/`entityId`/`operation` match an admin change's `details.entity`/`details.id`/`details.operation` (e.g. `entity=team&entityId=12`, the Teams page's change history; `entity=grant&operation=delete`, the Audit log's Action filter). |
 | GET | `/audit/export.csv?...same filters...` | CSV, max 10,000 rows |
+| GET | `/audit/{id}/file` | The stored copy of the file a `file.download` or `file.upload` event names (its `details.objectKey`), as an attachment. 404 for any other event. Audited as `file.copy` (`eventId`, `transferUser`, `path`). |
 
 ```ts
 interface ExecSessionView {
@@ -449,11 +452,12 @@ interface ClusterView {
 }
 interface SettingsView {
   execMaxSessionMinutes: number; execIdleTimeoutMinutes: number;
+  transferMaxMB: number;              // 1–1024: the largest file a download or upload moves. Optional on PUT: left out, it is kept.
   breakGlassMode: 'off' | 'self' | 'approval'; // off: nobody can start break-glass, active ones stop overriding time rules; approval: requested, then approved by an admin
   breakGlassDefaultMinutes: number; breakGlassMaxMinutes: number;
   breakGlassRequestMaxAgeMinutes: number;      // a pending break-glass request expires after this
   retentionAuditDays: number; retentionRecordingsDays: number;
-  rocket: { webhookUrl: string; channel: string; events: Record<'break_glass_started' | 'break_glass_requested' | 'request_created' | 'request_decided' | 'exec_in_prod' | 'admin_changes', boolean> };
+  rocket: { webhookUrl: string; channel: string; events: Record<'break_glass_started' | 'break_glass_requested' | 'request_created' | 'request_decided' | 'exec_in_prod' | 'file_upload_in_prod' | 'admin_changes', boolean> };
   lokiRetentionInfo: string | null;   // informational only
   argoSyncClusterKinds: string[];     // cluster-scoped kinds ("Kind.group", ≤50) that do not leave an app's sync to admins; core kinds, rbac/admissionregistration/apiextensions/apiregistration groups, StorageClass and PriorityClass are refused (422). Optional on PUT: left out, it is kept.
 }
@@ -524,7 +528,7 @@ Service accounts that change configuration from scripts and pipelines. An admin 
 | GET | `/admin/holidays` | `holidays:read` |
 | POST / PUT, PATCH / DELETE | `/admin/holidays`, `/admin/holidays/{id}` | `holidays:create` / `:update` / `:delete` |
 | GET | `/admin/settings` | `settings:read` (the webhook URL is masked) |
-| PATCH | `/admin/settings` | the write permission of every section the body touches: `settings.break_glass:write` (`breakGlassMode`, `breakGlassDefaultMinutes`, `breakGlassMaxMinutes`, `breakGlassRequestMaxAgeMinutes`), `settings.exec:write` (`execMaxSessionMinutes`, `execIdleTimeoutMinutes`), `settings.retention:write` (`retention*Days`), `settings.notifications:write` (`rocket`) |
+| PATCH | `/admin/settings` | the write permission of every section the body touches: `settings.break_glass:write` (`breakGlassMode`, `breakGlassDefaultMinutes`, `breakGlassMaxMinutes`, `breakGlassRequestMaxAgeMinutes`), `settings.exec:write` (`execMaxSessionMinutes`, `execIdleTimeoutMinutes`, `transferMaxMB`), `settings.retention:write` (`retention*Days`), `settings.notifications:write` (`rocket`) |
 
 A token without the permission gets `403 missing_permission`; a revoked, expired or unknown token `401`. Its changes are audited as `admin.change` with username `token:<name>`, no user ID and `details.tokenId`.
 

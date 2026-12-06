@@ -4,7 +4,7 @@ This document defines how Tiphys behaves; it describes the current code. The scr
 
 ## Scope
 
-Tiphys is a brokered access portal: developers log in with Keycloak and read logs, exec, restart workloads or delete single pods, trigger CronJobs and sync or roll back Argo CD applications in Kubernetes **without ever holding cluster credentials**. Authorization lives in the portal's own database; every action is audited and every exec session is recorded.
+Tiphys is a brokered access portal: developers log in with Keycloak and read logs, exec, download and upload single files, restart workloads or delete single pods, trigger CronJobs and sync or roll back Argo CD applications in Kubernetes **without ever holding cluster credentials**. Authorization lives in the portal's own database; every action is audited, every exec session recorded and a copy of every transferred file kept.
 
 **Goals**
 
@@ -16,7 +16,7 @@ Tiphys is a brokered access portal: developers log in with Keycloak and read log
 
 **Non-goals (v1)**
 
-- Editing manifests, scaling, deleting resources, port-forward, file copy into pods.
+- Editing manifests, scaling, deleting resources, port-forward, copying directories (file transfer moves one file at a time).
 - Reading Secrets or ConfigMaps. (One exception: the Argo CD diff shows an application's manifests, ConfigMaps included, to users who may sync that application. Secret contents are never shown.)
 - Storing application logs. Logs are streamed live from Kubernetes and never persisted (only the fact that someone viewed them is audited).
 - Jira integration.
@@ -29,7 +29,7 @@ Tiphys is a brokered access portal: developers log in with Keycloak and read log
 ```
 browser ──HTTPS/WSS──▶ portal ──impersonates tiphys:user──▶ each cluster's API server
                          │  ├─ PostgreSQL   grants, rules, audit
-                         │  ├─ MinIO        exec recordings (Object Lock)
+                         │  ├─ MinIO        exec recordings, copies of transferred files (Object Lock)
                          │  ├─ Loki         audit copy the portal cannot alter
                          │  ├─ Argo CD      apps, projects, ownership; sync
                          │  └─ Keycloak     login (code flow + PKCE)
@@ -81,7 +81,7 @@ All decisions are made by one pure function in the portal, `Decide(user, target,
 
 ### Concepts
 
-- **Action**: `view` (workloads, their pods and status, CronJobs, live changes and, on a whole namespace, the traffic graph), `logs` (log content, events and other pods), `exec`, `restart`, `run-job` on workloads; `sync` and `rollback` on a whole Argo CD application (see Whole-application decisions). **Every action includes `view`** on the scope its grant covers, so a grant only of `view` is the smallest one.
+- **Action**: `view` (workloads, their pods and status, CronJobs, live changes and, on a whole namespace, the traffic graph), `logs` (log content, events and other pods), `exec`, `file-download`, `file-upload` (see File transfer; `exec` does not include them), `restart`, `run-job` on workloads; `sync` and `rollback` on a whole Argo CD application (see Whole-application decisions). **Every action includes `view`** on the scope its grant covers, so a grant only of `view` is the smallest one.
 - **Target**: cluster + namespace + optional workload (kind, name) + optional pod/container.
 - **Grant**: holder (team or user) + scope + actions + optional `expires_at`.
 - **Team managers**: an admin may name managers for a team (Keycloak users, members or not). A manager adds and removes the team's members, so the people they add receive the team's grants; only admins change the team itself, its grants and its managers. Every change is audited under the manager's name. A manager may also request access for the team; approval grants the team.
@@ -165,6 +165,8 @@ All cluster access goes through the internal `kubeaccess` module (see Cluster co
 | `OtherPodLogs(pod, container, opts)` | `logs` on the whole namespace | GET the pod (and its ReplicaSet or Job), GET `pods/log` |
 | `Exec(pod, container, shell)` | `exec` | CONNECT `pods/exec` (TTY, stdin) |
 | `Debug(pod, container, shell)` | `exec` | UPDATE `pods/ephemeralcontainers`, then CONNECT `pods/exec` |
+| `ReadFile(pod, container, path)` | `file-download` | CONNECT `pods/exec` (no TTY): `cat -- <path>` |
+| `WriteFile(pod, container, path, size, overwrite)` | `file-upload` | CONNECT `pods/exec` (no TTY, stdin): `/bin/sh -c '<script>' tiphys-upload <path> <size>`: `cat > "$1"` (after `set -C` unless overwriting), then `wc -c` must equal the size |
 | `Restart(workload)` | `restart` | PATCH the workload (see below) |
 | `DeletePod(pod)` | `restart` | DELETE `pods` with a UID precondition (see Delete pod) |
 | `RunCronJob(cronjob)` | `run-job` | GET CronJob, list Jobs, CREATE Job |
@@ -194,13 +196,23 @@ The namespace page's Volumes tab shows the namespace's PVCs (needs `view` on the
 - The portal records the session (see Audit). If recording storage is unavailable when a session starts, the session is **refused**; if it fails mid-session, the session is terminated.
 - Limits: max session length and idle timeout from settings (defaults 2 hours and 30 minutes).
 - Limits apply as they were when the session opened; changing the settings affects only new sessions.
-- Every 5 minutes the portal closes sessions that are still open in the database but held by no portal process and started longer ago than the max session length plus 5 minutes (`abandoned`, shown as "Lost"). Until then the Sessions page shows them as "Not live", without a running duration.
+- Every 5 minutes the portal closes sessions that are still open in the database but held by no portal process and started longer ago than the max session length plus 5 minutes (`abandoned`, shown as "Lost"). Until then the Sessions page shows them as "Not live", without a running duration, and only with "Open now" unchecked: "Open now" lists the sessions this portal process holds.
 
 ### Debug
 
 - Optional (`DEBUG_IMAGE`, an image pinned by digest, e.g. netshoot). An exec session in a new ephemeral container that shares the chosen container's processes and the pod's network. It needs `exec`, and is recorded, limited and re-evaluated exactly like exec.
 - The container runs only `sleep <max session length + 1 minute>`. Kubernetes cannot remove ephemeral containers, so it stays in the pod spec until the pod is replaced.
 - Refused on clusters where the privilege check did not find the chart's `tiphys-debug-only` policy, which admits only that exact container shape for `tiphys:user`.
+
+### File transfer
+
+- One regular file of a regular container of a workload's pod, out of it (`file-download`) or into it (`file-upload`). Two separate actions, neither included in `exec`, so they can be granted without a shell; both are limited by time windows like exec. Directories, other pods and debug containers are out of scope.
+- The path is absolute and clean (no `.` or `..` parts, no repeated or trailing `/`, no control characters, at most 4,096 bytes). It reaches the container only as an argument (`cat -- <path>`, or `"$1"` of a fixed shell script), never as shell text. The container needs `cat`, and for uploads `/bin/sh`; distroless images refuse with the runtime's message.
+- One file is at most the transfer limit (setting `transfer.max_mb`, default 100 MB, at most 1,024, edited with the exec limits). A user may run 2 transfers at once and the portal 8; more get 429.
+- **Copy before delivery**: the portal spools the file on its own disk (`/tmp`) while hashing it, stores a copy in the recordings bucket as `transfers/<yyyy>/<mm>/<transfer-id>` (Object Lock, the recordings retention), and only then sends it to the user (download) or writes it to the container (upload). If the copy cannot be stored, the transfer is refused, like exec without recording storage.
+- An upload refuses an existing file unless "replace" is chosen (the shell's noclobber). The container then counts the bytes it wrote: some runtimes close an exec's stdin early (seen with kind's containerd 2.0.2, where `kubectl cp` loses data too), so a short file fails the upload ("only N of M bytes reached the container") instead of passing as written. A failed write may leave a partial file.
+- The container's refusal (no such file, a directory, permission denied, read-only filesystem, file exists) is shown to the user as the container's own message.
+- Audit: a `file.download` or `file.upload` event when the transfer starts and one with its outcome, carrying the path, size, sha256 and the copy's object key. Admins and auditors read the copy from the event (`file.copy` audited); an upload the container refused keeps its copy too. A successful upload in prod notifies Rocket.Chat (`file_upload_in_prod`).
 
 ### Restart
 
@@ -403,7 +415,7 @@ grants           (id, holder_kind CHECK (holder_kind IN ('team','user')),
                   team_id NULL, user_id NULL,
                   scope_kind CHECK (scope_kind IN ('argo_project','namespace','workloads','cluster','environment')),
                   argo_project NULL, cluster_id NULL, namespace NULL, environment NULL,
-                  actions TEXT[] CHECK (actions <@ ARRAY['logs','exec','restart','run-job','sync','rollback']),
+                  actions TEXT[] CHECK (actions <@ ARRAY['view','logs','exec','file-download','file-upload','restart','run-job','sync','rollback']),
                   expires_at NULL, note, created_by)
 grant_workloads  (grant_id, kind CHECK (kind IN ('Deployment','StatefulSet','DaemonSet','Rollout','CronJob')),
                   name, PRIMARY KEY (grant_id, kind, name))
@@ -448,7 +460,7 @@ api_tokens       (id, name, description, token_hash UNIQUE,   -- sha256 of the v
 
 ### Audit events
 
-- Written for: login and logout; every `Decide` that ends in deny; every action started and its outcome (including Argo CD syncs and rollbacks); log views and downloads; Argo CD diff views; exec start and end; break-glass requests, their decisions and cancellations, start and end (a start after approval is recorded with the approving admin as actor and the owner in `details`); access requests and decisions; every admin change, with before and after values in `details`.
+- Written for: login and logout; every `Decide` that ends in deny; every action started and its outcome (including Argo CD syncs and rollbacks); log views and downloads; Argo CD diff views; exec start and end; file downloads and uploads (start and outcome) and reads of their stored copies; break-glass requests, their decisions and cancellations, start and end (a start after approval is recorded with the approving admin as actor and the owner in `details`); access requests and decisions; every admin change, with before and after values in `details`.
 - Each event is written to PostgreSQL (for the UI) **and** pushed to Loki as one JSON line with label `app=tiphys`. The portal's Loki credentials can push but not delete. Loki is the copy that the portal cannot alter.
 - An action must not run if its "started" audit event cannot be written to PostgreSQL. A Loki push failure is retried in the background and does not block.
 - Kubernetes' own audit log (if enabled on the clusters) independently shows `tiphys:user` with the real username as an extra.
@@ -463,13 +475,13 @@ api_tokens       (id, name, description, token_hash UNIQUE,   -- sha256 of the v
 
 ### Retention
 
-- Settings: `retention.audit_days` and `retention.recordings_days` (defaults 365 and 180), editable by admins.
+- Settings: `retention.audit_days` and `retention.recordings_days` (defaults 365 and 180), editable by admins. Copies of transferred files follow the recordings retention.
 - A daily job deletes audit rows past retention (using its separate DB role) and relies on a MinIO lifecycle rule for recordings. Changing recordings retention applies to new recordings; existing objects keep their lock period.
 - Loki retention is configured on the Loki side by operations; the admin UI shows it as information only.
 
 ### Notifications (Rocket.Chat)
 
-- Incoming webhook URL and channel in settings; one toggle per event type: break-glass started, break-glass requested, access request created, request decided (also sent to the requester as a direct message when possible), exec opened in prod, admin changes to roles or grants.
+- Incoming webhook URL and channel in settings; one toggle per event type: break-glass started, break-glass requested, access request created, request decided (also sent to the requester as a direct message when possible), exec opened in prod, file uploaded in prod, admin changes to roles or grants.
 - Each message states who, what, where (cluster, namespace, workload), environment, reason if any, and a link to the matching portal page.
 - Sent asynchronously with up to 5 retries over 10 minutes. A notification failure is audited and never blocks the action.
 
@@ -566,6 +578,7 @@ api_tokens       (id, name, description, token_hash UNIQUE,   -- sha256 of the v
 | Admins and time windows | Admins are not limited by time windows |
 | Retention defaults | Audit 365 days, recordings 180 days (admin settings) |
 | Log download cap | 50 MB per download |
+| File transfer limit | 100 MB per file (admin setting, at most 1,024 MB); 2 transfers per user, 8 per portal |
 | Pending request expiry | 7 days |
 | Kubernetes version | 1.30+ for ValidatingAdmissionPolicy; Kyverno fallback otherwise |
 | Week start in UI | Saturday |

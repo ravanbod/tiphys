@@ -3,8 +3,8 @@ import { zonedParts, zonedToInstant } from '../lib/time';
 import { DAY, HOUR, bgAt, getDb } from './db';
 import type { MockUser } from './db';
 
-export const ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
-export const WORKLOAD_ACTIONS: WorkloadAction[] = ['view', 'logs', 'exec', 'restart', 'run-job'];
+export const ACTIONS: Action[] = ['view', 'logs', 'exec', 'file-download', 'file-upload', 'restart', 'run-job', 'sync', 'rollback'];
+export const WORKLOAD_ACTIONS: WorkloadAction[] = ['view', 'logs', 'exec', 'file-download', 'file-upload', 'restart', 'run-job'];
 
 export function envOf(cluster: string, ns: string): string {
   const d = getDb();

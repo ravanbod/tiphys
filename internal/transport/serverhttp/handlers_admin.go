@@ -103,7 +103,7 @@ func (h *Handler) auditFilter(c *gin.Context) application.AuditFilter {
 		EventType: c.Query("eventType"), Action: c.Query("action"), Result: domain.AuditResult(c.Query("result")),
 		Cluster: c.Query("cluster"), Namespace: c.Query("namespace"), Environment: c.Query("environment"),
 		BreakGlassID: queryInt64(c, "breakGlassId"), BreakGlass: queryBool(c, "breakGlass"), SessionID: c.Query("sessionId"),
-		Entity: c.Query("entity"), EntityID: c.Query("entityId"), Text: c.Query("q"),
+		Entity: c.Query("entity"), EntityID: c.Query("entityId"), Operation: c.Query("operation"), Text: c.Query("q"),
 	}
 }
 

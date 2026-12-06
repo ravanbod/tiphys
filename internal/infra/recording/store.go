@@ -144,7 +144,7 @@ func (s *MinIOStore) PutSegment(ctx context.Context, prefix string, seq int, dat
 	if seq < 0 {
 		return fmt.Errorf("invalid segment sequence %d", seq)
 	}
-	return s.put(ctx, segmentKey(prefix, seq), "application/x-asciicast", data, retainUntil)
+	return s.put(ctx, segmentKey(prefix, seq), "application/x-asciicast", bytes.NewReader(data), int64(len(data)), retainUntil)
 }
 
 // PutManifest writes <prefix>/manifest.json, locked until retainUntil.
@@ -153,14 +153,46 @@ func (s *MinIOStore) PutManifest(ctx context.Context, prefix string, m applicati
 	if err != nil {
 		return fmt.Errorf("failed to encode recording manifest: %w", err)
 	}
-	return s.put(ctx, strings.TrimRight(prefix, "/")+"/manifest.json", "application/json", data, retainUntil)
+	return s.put(ctx, strings.TrimRight(prefix, "/")+"/manifest.json", "application/json", bytes.NewReader(data), int64(len(data)), retainUntil)
 }
 
-func (s *MinIOStore) put(ctx context.Context, key, contentType string, data []byte, retainUntil time.Time) error {
+// PutTransfer writes the copy of a transferred file at key, locked until
+// retainUntil.
+func (s *MinIOStore) PutTransfer(ctx context.Context, key string, r io.Reader, size int64, retainUntil time.Time) error {
+	if !strings.HasPrefix(key, "transfers/") {
+		return fmt.Errorf("invalid transfer key %q", key)
+	}
+	return s.put(ctx, key, "application/octet-stream", r, size, retainUntil)
+}
+
+// OpenTransfer reads the copy of a transferred file; application.ErrNotFound
+// when there is none.
+func (s *MinIOStore) OpenTransfer(ctx context.Context, key string) (io.ReadCloser, error) {
+	if !strings.HasPrefix(key, "transfers/") {
+		return nil, fmt.Errorf("invalid transfer key %q", key)
+	}
+	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err == nil {
+		_, err = obj.Stat()
+	}
+	if err != nil {
+		if obj != nil {
+			obj.Close()
+		}
+		if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
+			return nil, fmt.Errorf("transfer copy %s: %w", key, application.ErrNotFound)
+		}
+		s.logger.Error("failed to open transfer copy", zap.String("bucket", s.bucket), zap.String("key", key), zap.Error(err))
+		return nil, fmt.Errorf("failed to open transfer copy %s: %w", key, err)
+	}
+	return obj, nil
+}
+
+func (s *MinIOStore) put(ctx context.Context, key, contentType string, r io.Reader, size int64, retainUntil time.Time) error {
 	if !retainUntil.After(s.now()) {
 		return fmt.Errorf("retain-until %s is not in the future", retainUntil.Format(time.RFC3339))
 	}
-	_, err := s.client.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{
+	_, err := s.client.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{
 		ContentType:     contentType,
 		Mode:            s.mode,
 		RetainUntilDate: retainUntil.UTC(),

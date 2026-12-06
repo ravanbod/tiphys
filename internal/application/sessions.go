@@ -34,6 +34,11 @@ func (s *SessionService) List(ctx context.Context, p Principal, f ExecSessionFil
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
+	if f.ActiveOnly {
+		// Open now means held by this process: rows another or a dead
+		// process left open show only in the full list ("Not live").
+		f.IDs = s.exec.LiveIDs()
+	}
 	return s.store.Repos().ExecSessions.List(ctx, f)
 }
 

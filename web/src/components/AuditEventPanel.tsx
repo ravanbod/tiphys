@@ -32,6 +32,8 @@ export function AuditEventBody({ event: e, large }: { event: AuditEvent; large?:
   const active = !!sid && session.data?.active === true;
   const canWatch = (isAdmin || isAuditor) && active;
   const diff = adminDiff(e.details);
+  // A transfer's outcome names the stored copy of its file, which staff can read (audited).
+  const fileCopy = (e.eventType === 'file.download' || e.eventType === 'file.upload') && !!e.details?.objectKey && (isAdmin || isAuditor);
   const target = targetFull(e);
 
   const row = (label: string, value: React.ReactNode, mono?: boolean) =>
@@ -70,6 +72,14 @@ export function AuditEventBody({ event: e, large }: { event: AuditEvent; large?:
               <Icon name="eye" />Watch live
             </Link>
           )}
+        </div>
+      )}
+
+      {fileCopy && (
+        <div className="row wrap">
+          <a className="btn" href={api.auditFileUrl(e.id)} download style={large ? { flex: 1 } : undefined}>
+            <Icon name="down" />Stored copy of the file
+          </a>
         </div>
       )}
 

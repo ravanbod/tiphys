@@ -17,6 +17,7 @@ import { useAdminMutation } from '../../lib/useAdminMutation';
 type NumKey =
   | 'execMaxSessionMinutes'
   | 'execIdleTimeoutMinutes'
+  | 'transferMaxMB'
   | 'breakGlassDefaultMinutes'
   | 'breakGlassMaxMinutes'
   | 'breakGlassRequestMaxAgeMinutes'
@@ -24,18 +25,19 @@ type NumKey =
   | 'retentionRecordingsDays';
 
 const NUM_KEYS: NumKey[] = [
-  'execMaxSessionMinutes', 'execIdleTimeoutMinutes', 'breakGlassDefaultMinutes', 'breakGlassMaxMinutes',
+  'execMaxSessionMinutes', 'execIdleTimeoutMinutes', 'transferMaxMB', 'breakGlassDefaultMinutes', 'breakGlassMaxMinutes',
   'breakGlassRequestMaxAgeMinutes', 'retentionAuditDays', 'retentionRecordingsDays',
 ];
 
 const NUM_LABEL: Record<NumKey, string> = {
   execMaxSessionMinutes: 'Maximum exec session length',
   execIdleTimeoutMinutes: 'Idle timeout',
+  transferMaxMB: 'Largest file transfer',
   breakGlassDefaultMinutes: 'Break-glass default duration',
   breakGlassMaxMinutes: 'Break-glass maximum duration',
   breakGlassRequestMaxAgeMinutes: 'Requests expire after',
   retentionAuditDays: 'Audit events',
-  retentionRecordingsDays: 'Session recordings',
+  retentionRecordingsDays: 'Session recordings and file copies',
 };
 
 const EVENTS: { key: RocketEvent; label: string; recommended?: boolean }[] = [
@@ -44,6 +46,7 @@ const EVENTS: { key: RocketEvent; label: string; recommended?: boolean }[] = [
   { key: 'request_created', label: 'Access request created' },
   { key: 'request_decided', label: 'Access request decided' },
   { key: 'exec_in_prod', label: 'Exec opened in prod' },
+  { key: 'file_upload_in_prod', label: 'File uploaded in prod' },
   { key: 'admin_changes', label: 'Admin changes to grants or roles' },
 ];
 
@@ -75,6 +78,7 @@ function validate(d: Draft): Record<string, string> {
     const v = d.nums[k].trim();
     if (!/^\d+$/.test(v) || Number(v) < 1) errs[k] = 'Enter a whole number of 1 or more';
   });
+  if (!errs.transferMaxMB && Number(d.nums.transferMaxMB) > 1024) errs.transferMaxMB = 'At most 1024 MB';
   if (!errs.breakGlassDefaultMinutes && !errs.breakGlassMaxMinutes && Number(d.nums.breakGlassDefaultMinutes) > Number(d.nums.breakGlassMaxMinutes)) {
     errs.breakGlassDefaultMinutes = 'Default cannot be longer than the maximum';
   }
@@ -235,6 +239,7 @@ export function Settings() {
               {(['execMaxSessionMinutes', 'execIdleTimeoutMinutes', 'breakGlassDefaultMinutes', 'breakGlassMaxMinutes'] as NumKey[]).map((k) => (
                 <NumField key={k} k={k} unit="minutes" value={draft.nums[k]} error={errs(k)} readOnly={!isAdmin} onChange={setNum} />
               ))}
+              <NumField k="transferMaxMB" unit="MB" value={draft.nums.transferMaxMB} error={errs('transferMaxMB')} readOnly={!isAdmin} onChange={setNum} />
             </div>
           </div>
 

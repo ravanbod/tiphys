@@ -146,7 +146,7 @@ func (h *Handler) Me(c *gin.Context) {
 		ID: p.User.ID, Username: p.User.Username, DisplayName: p.User.DisplayName, Role: p.User.Role, Teams: teams,
 		ManagedTeams: managed, CSRFToken: p.CSRFToken, BreakGlass: bg, BreakGlassRequest: bgReq, Argo: argo,
 		Settings: meSettingsDTO{BreakGlassMode: st.BreakGlassMode, BreakGlassDefaultMinutes: st.BreakGlassDefaultMin, BreakGlassMaxMinutes: st.BreakGlassMaxMinutes,
-			ExecIdleTimeoutMinutes: st.ExecIdleTimeoutMinutes, ExecMaxSessionMinutes: st.ExecMaxSessionMinutes,
+			ExecIdleTimeoutMinutes: st.ExecIdleTimeoutMinutes, ExecMaxSessionMinutes: st.ExecMaxSessionMinutes, TransferMaxMB: st.TransferMaxMB,
 			ClusterRegistration: h.opts.ClusterRegistrationFromUI, DebugEnabled: h.opts.DebugEnabled, ArgoURL: h.opts.ArgoPublicURL,
 			LocalUsers: h.svc.Auth.LocalUsersEnabled()},
 	})

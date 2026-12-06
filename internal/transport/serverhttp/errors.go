@@ -3,6 +3,7 @@ package serverhttp
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -65,6 +66,7 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 	var clusterErr *application.ClusterError
 	var argoErr *application.ArgoError
 	var permErr *application.PermissionError
+	var fileErr *application.FileError
 	switch {
 	case errors.As(err, &permErr):
 		abort(c, http.StatusForbidden, "missing_permission", "This API token lacks the "+string(permErr.Permission)+" permission.",
@@ -109,6 +111,16 @@ func (h *Handler) writeError(c *gin.Context, err error) {
 		abort(c, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, application.ErrRecordingUnavailable):
 		abort(c, http.StatusServiceUnavailable, "recording_unavailable", "Session recording storage is unavailable, so exec is refused.", nil)
+	case errors.Is(err, application.ErrTransferStorageUnavailable):
+		abort(c, http.StatusServiceUnavailable, "copy_storage_unavailable", "The storage for copies of transferred files is unavailable, so file transfers are refused.", nil)
+	case errors.Is(err, application.ErrSpoolUnavailable):
+		abort(c, http.StatusServiceUnavailable, "spool_unavailable", "File transfers are unavailable: the portal has no writable spool directory (mount an emptyDir at /tmp).", nil)
+	case errors.Is(err, application.ErrTooManyTransfers):
+		abort(c, http.StatusTooManyRequests, "rate_limited", "Too many file transfers are running, try again in a moment.", nil)
+	case errors.Is(err, application.ErrFileTooLarge):
+		abort(c, http.StatusRequestEntityTooLarge, "file_too_large", "The file is larger than the transfer limit ("+strconv.Itoa(h.svc.Settings.Get().TransferMaxMB)+" MB).", nil)
+	case errors.As(err, &fileErr):
+		abort(c, http.StatusUnprocessableEntity, "file_failed", fileErr.Reason, nil)
 	case errors.Is(err, application.ErrProtectedNamespace):
 		abort(c, http.StatusForbidden, "denied", denialText[domain.ReasonProtectedNamespace],
 			map[string]any{"decision": decisionInfo{Reason: string(domain.ReasonProtectedNamespace), GrantIDs: []int64{}}})

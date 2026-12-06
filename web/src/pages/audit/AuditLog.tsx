@@ -13,15 +13,15 @@ import { PageHeader } from '../../components/PageHeader';
 import { useApi } from '../../hooks/useApi';
 import { useMedia } from '../../hooks/useMedia';
 import {
-  RANGE_OPTIONS, filtersFromParams, filtersToParams, isDefaultFilters, moreFilterCount, serverFilterKey, toApiFilters,
+  EVENT_KIND_OPTIONS, RANGE_OPTIONS, eventKind, eventKindFilters, filtersFromParams, filtersToParams, isDefaultFilters, moreFilterCount, serverFilterKey, toApiFilters,
 } from '../../lib/auditFilters';
 import type { AuditUiFilters } from '../../lib/auditFilters';
-import { KNOWN_EVENT_TYPES, eventTitle, reasonText, targetFull, targetLine } from '../../lib/auditLabels';
+import { eventTitle, reasonText, targetFull, targetLine } from '../../lib/auditLabels';
 import { fmtDay, fmtTime } from '../../lib/time';
 import '../../styles/auditpages.css';
 
 const PAGE = 50;
-const ACTIONS: Action[] = ['view', 'logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'];
+const ACTIONS: Action[] = ['view', 'logs', 'exec', 'file-download', 'file-upload', 'restart', 'run-job', 'sync', 'rollback'];
 const RESULTS = ['allowed', 'denied', 'succeeded', 'failed'];
 // ---- data: cursor-paged audit events
 
@@ -172,6 +172,14 @@ function envOptions(envs: string[], current: string): SelectOption<string>[] {
   return [{ value: '', label: 'Any environment' }, ...all.map((e) => ({ value: e, label: e }))];
 }
 
+/** What the Action column shows: an event type, admin changes by entity and operation. */
+function EventKindFilter({ f, set, tall }: { f: AuditUiFilters; set: (p: Partial<AuditUiFilters>) => void; tall?: boolean }) {
+  return (
+    <ComboBox small label="Action" value={eventKind(f)} options={EVENT_KIND_OPTIONS} onChange={(v) => set(eventKindFilters(v))}
+      style={tall ? undefined : { width: 210 }} inputStyle={tall ? { height: 44 } : undefined} />
+  );
+}
+
 function RangeInputs({ f, set, tall }: { f: AuditUiFilters; set: (p: Partial<AuditUiFilters>) => void; tall?: boolean }) {
   if (f.range !== 'custom') return null;
   const st = tall ? { height: 44 } : undefined;
@@ -183,14 +191,15 @@ function RangeInputs({ f, set, tall }: { f: AuditUiFilters; set: (p: Partial<Aud
   );
 }
 
-/** eventType / cluster / namespace / session id (hidden behind "+ more filters"). */
+/** Permission / cluster / namespace / session id (hidden behind "+ more filters"). */
 function MoreFields({ f, set, suggest, tall }: { f: AuditUiFilters; set: (p: Partial<AuditUiFilters>) => void; suggest: Suggest; tall?: boolean }) {
   const st = tall ? { height: 44 } : undefined;
   return (
     <>
       <label>
-        Event type
-        <TextFilter label="Event type" suggestions={KNOWN_EVENT_TYPES} placeholder="e.g. exec.start" value={f.eventType} onCommit={(v) => set({ eventType: v })} style={st} />
+        Permission
+        <Select label="Permission" style={tall ? { height: 44, width: '100%' } : undefined} value={f.action} onChange={(v) => set({ action: v })}
+          options={[{ value: '', label: 'Any permission' }, ...ACTIONS.map((a) => ({ value: a, label: a }))]} />
       </label>
       <label>
         Cluster
@@ -412,8 +421,7 @@ export function AuditLog() {
               </label>
               <label>
                 Action
-                <Select label="Action" style={{ height: 44, width: '100%' }} value={filters.action} onChange={(v) => set({ action: v })}
-                  options={[{ value: '', label: 'Any action' }, ...ACTIONS.map((a) => ({ value: a, label: a }))]} />
+                <EventKindFilter f={filters} set={set} tall />
               </label>
               <MoreFields f={filters} set={set} suggest={suggest} tall />
             </div>
@@ -425,7 +433,7 @@ export function AuditLog() {
             <Select label="Time range" value={filters.range} onChange={(v) => set({ range: v })} options={RANGE_OPTIONS.map((r) => ({ value: r.value, label: r.label }))} />
             <RangeInputs f={filters} set={set} />
             <TextFilter label="User" suggestions={suggest.users} placeholder="Any user" value={filters.user} onCommit={(v) => set({ user: v })} style={{ width: 150 }} />
-            <Select label="Action" value={filters.action} onChange={(v) => set({ action: v })} options={[{ value: '', label: 'Any action' }, ...ACTIONS.map((a) => ({ value: a, label: a }))]} />
+            <EventKindFilter f={filters} set={set} />
             <Select label="Environment" value={filters.environment} onChange={(v) => set({ environment: v })} options={envOptions(suggest.envs, filters.environment)} />
             <Select label="Result" value={filters.result} onChange={(v) => set({ result: v })}
               options={[{ value: '', label: 'Any result' }, ...RESULTS.map((r) => ({ value: r, label: r.charAt(0).toUpperCase() + r.slice(1) }))]} />

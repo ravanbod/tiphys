@@ -17,6 +17,7 @@ var _ application.SettingsRepository = settingsRepo{}
 const (
 	keyExecMax      = "exec.max_session_minutes"
 	keyExecIdle     = "exec.idle_timeout_minutes"
+	keyTransferMax  = "transfer.max_mb"
 	keyBGEnabled    = "break_glass.enabled" // still written for the previous release: mode != off
 	keyBGMode       = "break_glass.mode"
 	keyBGReqMaxAge  = "break_glass.request_max_age_minutes"
@@ -45,7 +46,8 @@ func (r settingsRepo) Load(ctx context.Context) (domain.Settings, error) {
 	defer rows.Close()
 	ints := map[string]*int{
 		keyExecMax: &s.ExecMaxSessionMinutes, keyExecIdle: &s.ExecIdleTimeoutMinutes,
-		keyBGDefault: &s.BreakGlassDefaultMin, keyBGMax: &s.BreakGlassMaxMinutes,
+		keyTransferMax: &s.TransferMaxMB,
+		keyBGDefault:   &s.BreakGlassDefaultMin, keyBGMax: &s.BreakGlassMaxMinutes,
 		keyBGReqMaxAge: &s.BreakGlassRequestMaxAgeMin,
 		keyRetAudit:    &s.RetentionAuditDays, keyRetRecording: &s.RetentionRecordingsDays,
 	}
@@ -115,6 +117,7 @@ func (r settingsRepo) Save(ctx context.Context, s domain.Settings, updatedBy str
 		val any
 	}{
 		{keyExecMax, s.ExecMaxSessionMinutes}, {keyExecIdle, s.ExecIdleTimeoutMinutes},
+		{keyTransferMax, s.TransferMaxMB},
 		{keyBGMode, s.BreakGlassMode}, {keyBGEnabled, s.BreakGlassMode.Enabled()},
 		{keyBGDefault, s.BreakGlassDefaultMin}, {keyBGMax, s.BreakGlassMaxMinutes},
 		{keyBGReqMaxAge, s.BreakGlassRequestMaxAgeMin},

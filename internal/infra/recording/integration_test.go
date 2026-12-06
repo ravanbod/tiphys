@@ -185,3 +185,49 @@ func TestIntegrationGovernanceMode(t *testing.T) {
 		t.Errorf("bypass delete: %v", err)
 	}
 }
+
+func TestIntegrationTransferCopy(t *testing.T) {
+	s, ctx := integrationStore(t, "")
+	key := "transfers/2026/12/33333333-4444-5555-6666-777777777777"
+	retain := time.Now().Add(24 * time.Hour)
+	// Larger than minio-go's smallest part, so a multipart upload with
+	// Content-MD5 on every part.
+	data := bytes.Repeat([]byte("tiphys-transfer-"), 2<<20) // 32 MiB
+	f, err := os.CreateTemp(t.TempDir(), "spool-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutTransfer(ctx, key, f, int64(len(data)), retain); err != nil {
+		t.Fatalf("PutTransfer: %v", err)
+	}
+	rc, err := s.OpenTransfer(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("OpenTransfer: %d bytes, %v", len(got), err)
+	}
+	mode, until, err := s.client.GetObjectRetention(ctx, s.bucket, key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == nil || *mode != minio.Compliance || until == nil || until.Sub(retain).Abs() > 2*time.Second {
+		t.Fatalf("retention = %v until %v", mode, until)
+	}
+
+	if _, err := s.OpenTransfer(ctx, "transfers/2026/12/absent"); !errors.Is(err, application.ErrNotFound) {
+		t.Errorf("OpenTransfer(absent) err = %v, want ErrNotFound", err)
+	}
+	if err := s.PutTransfer(ctx, "sessions/2026/12/x/000000.cast", bytes.NewReader(data[:1]), 1, retain); err == nil {
+		t.Error("PutTransfer wrote outside transfers/")
+	}
+}

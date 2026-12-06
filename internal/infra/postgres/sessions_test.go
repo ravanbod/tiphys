@@ -186,6 +186,8 @@ func TestExecSessions(t *testing.T) {
 	eq("namespace", ids(application.ExecSessionFilter{Namespace: "other"}), s2.ID)
 	eq("environment", ids(application.ExecSessionFilter{Environment: "prod"}), s3.ID, s1.ID)
 	eq("active", ids(application.ExecSessionFilter{ActiveOnly: true}), s3.ID, s2.ID)
+	eq("ids", ids(application.ExecSessionFilter{ActiveOnly: true, IDs: []string{s2.ID, s1.ID}}), s2.ID)
+	eq("no ids", ids(application.ExecSessionFilter{IDs: []string{}}))
 	eq("ended", ids(application.ExecSessionFilter{EndedOnly: true}), s1.ID)
 	eq("break-glass", ids(application.ExecSessionFilter{BreakGlass: true}), s1.ID)
 	eq("from/to", ids(application.ExecSessionFilter{From: t0.Add(30 * time.Minute), To: t0.Add(90 * time.Minute)}), s2.ID)

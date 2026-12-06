@@ -1,7 +1,11 @@
 // Mirrors docs/api.md. Keep in sync with the backend contract.
 
-/** `sync` and `rollback` act on a whole Argo CD application; the others on a workload. */
-export type Action = 'view' | 'logs' | 'exec' | 'restart' | 'run-job' | 'sync' | 'rollback';
+/**
+ * `sync` and `rollback` act on a whole Argo CD application; the others on a
+ * workload. `file-download` and `file-upload` copy one file out of or into a
+ * container; `exec` does not include them.
+ */
+export type Action = 'view' | 'logs' | 'exec' | 'file-download' | 'file-upload' | 'restart' | 'run-job' | 'sync' | 'rollback';
 export type AppAction = Extract<Action, 'sync' | 'rollback'>;
 export type WorkloadAction = Exclude<Action, AppAction>;
 export type Role = 'user' | 'auditor' | 'admin';
@@ -53,6 +57,8 @@ export interface Me {
     breakGlassMaxMinutes: number;
     execIdleTimeoutMinutes: number;
     execMaxSessionMinutes: number;
+    /** The largest file a download or upload may move. */
+    transferMaxMB: number;
     /** True when clusters can be added from the UI (CLUSTER_REGISTRATION_FROM_UI on the server). */
     clusterRegistration: boolean;
     /** True when the portal offers debug containers (DEBUG_IMAGE on the server). */
@@ -699,9 +705,10 @@ export interface AuditFilters {
   /** Only events that ran under some break-glass. */
   breakGlass?: boolean;
   sessionId?: string;
-  /** Admin changes of one entity (`details.entity`, e.g. `team`) and its `details.id`. */
+  /** Admin changes of one entity (`details.entity`, e.g. `team`), its `details.id` and `details.operation`. */
   entity?: string;
   entityId?: string;
+  operation?: string;
   q?: string;
   limit?: number;
   cursor?: string;
@@ -839,10 +846,13 @@ export type RocketEvent =
   | 'request_created'
   | 'request_decided'
   | 'exec_in_prod'
+  | 'file_upload_in_prod'
   | 'admin_changes';
 export interface SettingsView {
   execMaxSessionMinutes: number;
   execIdleTimeoutMinutes: number;
+  /** The largest file a download or upload may move (at most 1024). */
+  transferMaxMB: number;
   breakGlassDefaultMinutes: number;
   breakGlassMaxMinutes: number;
   /** Off, started by users, or requested and approved by an admin. Logs never need break-glass either way. */

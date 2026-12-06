@@ -21,6 +21,17 @@ func (a *Access) Exec(ctx context.Context, actor application.KubeActor, w applic
 	if !domain.ValidShell(shell) {
 		return nil, fmt.Errorf("%w: shell", application.ErrInvalidName)
 	}
+	c, err := a.openContainer(ctx, actor, w, pod, container)
+	if err != nil {
+		return nil, err
+	}
+	return a.openShell(ctx, c, w.Cluster, w.Namespace, pod, container, shell, cols, rows)
+}
+
+// openContainer runs the checks of every exec into a regular container of a
+// workload's pod (names, owner chain, the container in the pod) and returns
+// the clients to make it with.
+func (a *Access) openContainer(ctx context.Context, actor application.KubeActor, w application.KubeWorkloadTarget, pod, container string) (*clients, error) {
 	if !domain.ValidDNS1123Subdomain(container) {
 		return nil, fmt.Errorf("%w: container", application.ErrInvalidName)
 	}
@@ -39,7 +50,7 @@ func (a *Access) Exec(ctx context.Context, actor application.KubeActor, w applic
 	if !containerNames(p, false)[container] {
 		return nil, fmt.Errorf("%w: container not in pod", application.ErrInvalidName)
 	}
-	return a.openShell(ctx, c, w.Cluster, w.Namespace, pod, container, shell, cols, rows)
+	return c, nil
 }
 
 // bashOrSh starts bash when the container has it and sh otherwise.

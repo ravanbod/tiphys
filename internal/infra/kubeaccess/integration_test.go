@@ -13,8 +13,10 @@ package kubeaccess
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -240,6 +242,79 @@ func TestE2EExec(t *testing.T) {
 	// Pod of another workload / disallowed shell are refused before connecting.
 	other := e.runningPod(t, domain.KindDeployment, "other")
 	_, err = e.a.Exec(context.Background(), e2eActor, e.target(domain.KindDeployment, "web"), other.Name, "app", "/bin/sh", 80, 24)
+	wantErr(t, err, application.ErrPodNotInWorkload)
+}
+
+func TestE2EFiles(t *testing.T) {
+	e := newE2E(t)
+	ctx := context.Background()
+	w := e.target(domain.KindDeployment, "web")
+	p := e.runningPod(t, domain.KindDeployment, "web")
+	fileErr := func(err error, want string) {
+		t.Helper()
+		var fe *application.FileError
+		if !errors.As(err, &fe) || !strings.Contains(fe.Reason, want) {
+			t.Fatalf("error = %v, want a FileError with %q", err, want)
+		}
+	}
+	read := func(path string, limit int64) ([]byte, error) {
+		var buf bytes.Buffer
+		n, err := e.a.ReadFile(ctx, e2eActor, w, p.Name, "app", path, limit, &buf)
+		if n != int64(buf.Len()) {
+			t.Fatalf("ReadFile reported %d bytes, wrote %d", n, buf.Len())
+		}
+		return buf.Bytes(), err
+	}
+
+	write := func(path string, overwrite bool, data []byte) error {
+		return e.a.WriteFile(ctx, e2eActor, w, p.Name, "app", path, int64(len(data)), overwrite, bytes.NewReader(data))
+	}
+
+	// Binary content and a path the shell would otherwise expand survive as
+	// they are. Small enough for runtimes that close an exec's stdin early.
+	path := `/tmp/tiphys e2e '$(id)" \` + strconv.FormatInt(time.Now().UnixNano(), 10)
+	data := bytes.Repeat([]byte("tiphys\x00\xff\n"), 2_000)
+	if err := write(path, false, data); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(path, 1<<20); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("read back: %d bytes, %v", len(got), err)
+	}
+	fileErr(write(path, false, []byte("x")), "exists")
+	if err := write(path, true, []byte("short")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(path, 5); err != nil || string(got) != "short" {
+		t.Fatalf("after overwrite, at the limit: %q %v", got, err)
+	}
+	if got, err := read(path, 4); !errors.Is(err, application.ErrFileTooLarge) || string(got) != "shor" {
+		t.Fatalf("over the limit: %q %v", got, err)
+	}
+
+	// A large upload arrives whole, or fails saying how much arrived (some
+	// runtimes, e.g. kind's containerd 2.0.2, close an exec's stdin early):
+	// never a truncated file reported as written.
+	big := bytes.Repeat([]byte("0123456789abcdef"), 1<<16) // 1 MiB
+	switch err := write("/tmp/tiphys-e2e-big", true, big); {
+	case err == nil:
+		if got, err := read("/tmp/tiphys-e2e-big", 2<<20); err != nil || !bytes.Equal(got, big) {
+			t.Fatalf("large read back: %d bytes, %v", len(got), err)
+		}
+	default:
+		fileErr(err, "bytes reached the container")
+		t.Logf("large upload refused as truncated: %v", err)
+	}
+
+	_, err := read("/tmp/tiphys-e2e-missing", 1<<20)
+	fileErr(err, "No such file")
+	_, err = read("/tmp", 1<<20)
+	fileErr(err, "directory")
+	fileErr(write("/proc/tiphys", true, []byte("x")), "")
+
+	_, err = read("/tmp/../etc/passwd", 1<<20)
+	wantErr(t, err, application.ErrInvalidName)
+	other := e.runningPod(t, domain.KindDeployment, "other")
+	_, err = e.a.ReadFile(ctx, e2eActor, w, other.Name, "app", "/etc/hostname", 1<<20, io.Discard)
 	wantErr(t, err, application.ErrPodNotInWorkload)
 }
 

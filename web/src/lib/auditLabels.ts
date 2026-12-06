@@ -11,6 +11,9 @@ const TITLES: Record<string, string> = {
   'exec.watch': 'Session watched live',
   'exec.terminate': 'Session terminated',
   'exec.replay': 'Recording replayed',
+  'file.download': 'File downloaded',
+  'file.upload': 'File uploaded',
+  'file.copy': 'Transferred file read',
   restart: 'Restart',
   'pod.delete': 'Pod deleted',
   'run-job': 'CronJob run',
@@ -32,12 +35,39 @@ const TITLES: Record<string, string> = {
 
 export const KNOWN_EVENT_TYPES = Object.keys(TITLES);
 
+/** Every admin change the server records: [details.entity, details.operation]. */
+export const ADMIN_CHANGES: [string, string][] = [
+  ['grant', 'create'], ['grant', 'update'], ['grant', 'delete'],
+  ['team', 'create'], ['team', 'update'], ['team', 'delete'], ['team', 'set_members'], ['team', 'set_managers'],
+  ['team', 'add_member'], ['team', 'remove_member'],
+  ['user', 'create'], ['user', 'update'], ['user', 'set_password'], ['user', 'promote_by_group'], ['user', 'promote_by_username'],
+  ['time_window', 'create'], ['time_window', 'update'], ['time_window', 'delete'],
+  ['holiday', 'create'], ['holiday', 'update'], ['holiday', 'delete'],
+  ['settings', 'update'],
+  ['api_token', 'create'], ['api_token', 'revoke'],
+  ['cluster', 'create'], ['cluster', 'replace_credential'], ['cluster', 'set_environment'], ['cluster', 'delete'],
+  ['cluster', 'register_from_secret'], ['cluster', 'environment_from_secret'], ['cluster', 'protected_from_secret'],
+  ['cluster', 'override_create'], ['cluster', 'override_delete'], ['cluster', 'protected_add'], ['cluster', 'protected_remove'],
+  ['audit_events', 'retention_delete'],
+];
+
 function cap(s: string): string {
   const t = s.replace(/[_.-]+/g, ' ').trim();
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
-const PAST: Record<string, string> = { create: 'created', update: 'updated', delete: 'deleted', set: 'changed' };
+const PAST: Record<string, string> = {
+  create: 'created', update: 'updated', delete: 'deleted', set: 'changed', revoke: 'revoked',
+  set_password: 'password set', set_members: 'members set', set_managers: 'managers set',
+  add_member: 'member added', remove_member: 'member removed',
+  promote_by_group: 'promoted (admin group)', promote_by_username: 'promoted (bootstrap admin)',
+  replace_credential: 'credential replaced', set_environment: 'environment set',
+  register_from_secret: 'registered from Secret', environment_from_secret: 'environment set from Secret',
+  protected_from_secret: 'protection set from Secret',
+  override_create: 'environment override created', override_delete: 'environment override deleted',
+  protected_add: 'protected namespace added', protected_remove: 'protected namespace removed',
+  retention_delete: 'deleted by retention',
+};
 
 /** Short human title for an audit event. */
 export function eventTitle(e: Pick<AuditEvent, 'eventType' | 'details'>): string {

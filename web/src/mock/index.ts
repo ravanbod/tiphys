@@ -33,6 +33,8 @@ export function installMock() {
     const rawBody = init?.body ?? undefined;
     if (typeof rawBody === 'string' && rawBody) {
       try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { body = {}; }
+    } else if (rawBody instanceof Blob) {
+      body = { __size: rawBody.size }; // an upload: only its size matters here
     }
     await new Promise((r) => setTimeout(r, 60 + Math.random() * 60));
     if (method !== 'GET' && method !== 'HEAD' && headers.get('X-CSRF-Token') !== 'mock-csrf-token') {

@@ -5,9 +5,12 @@ package domain
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Action is something a user can do to a workload or, for sync and
@@ -23,6 +26,11 @@ const (
 	ActionExec    Action = "exec"
 	ActionRestart Action = "restart"
 	ActionRunJob  Action = "run-job"
+	// ActionFileDownload reads one file from a container, and
+	// ActionFileUpload writes one. Neither is part of exec, so they can be
+	// granted without a shell; both are limited by time like exec.
+	ActionFileDownload Action = "file-download"
+	ActionFileUpload   Action = "file-upload"
 	// ActionSync syncs a whole Argo CD application (see DecideApp).
 	ActionSync Action = "sync"
 	// ActionRollback rolls a whole Argo CD application back to an earlier
@@ -32,14 +40,14 @@ const (
 )
 
 // AllActions lists every action in display order.
-var AllActions = []Action{ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback}
+var AllActions = []Action{ActionView, ActionLogs, ActionExec, ActionFileDownload, ActionFileUpload, ActionRestart, ActionRunJob, ActionSync, ActionRollback}
 
 // WorkloadActions are the actions on a workload (all but the app actions).
-var WorkloadActions = []Action{ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob}
+var WorkloadActions = []Action{ActionView, ActionLogs, ActionExec, ActionFileDownload, ActionFileUpload, ActionRestart, ActionRunJob}
 
 func (a Action) Valid() bool {
 	switch a {
-	case ActionView, ActionLogs, ActionExec, ActionRestart, ActionRunJob, ActionSync, ActionRollback:
+	case ActionView, ActionLogs, ActionExec, ActionFileDownload, ActionFileUpload, ActionRestart, ActionRunJob, ActionSync, ActionRollback:
 		return true
 	}
 	return false
@@ -702,6 +710,9 @@ const (
 	EventExecWatch        = "exec.watch"
 	EventExecTerminate    = "exec.terminate"
 	EventExecReplay       = "exec.replay"
+	EventFileDownload     = "file.download"
+	EventFileUpload       = "file.upload"
+	EventFileCopy         = "file.copy" // the stored copy of a transfer was read
 	EventRestart          = "restart"
 	EventPodDelete        = "pod.delete"
 	EventRunJob           = "run-job"
@@ -725,9 +736,11 @@ const (
 type Settings struct {
 	ExecMaxSessionMinutes  int
 	ExecIdleTimeoutMinutes int
-	BreakGlassMode         BreakGlassMode
-	BreakGlassDefaultMin   int
-	BreakGlassMaxMinutes   int
+	// TransferMaxMB caps one file download or upload.
+	TransferMaxMB        int
+	BreakGlassMode       BreakGlassMode
+	BreakGlassDefaultMin int
+	BreakGlassMaxMinutes int
 	// BreakGlassRequestMaxAgeMin is how long a break-glass request may stay
 	// pending before it expires.
 	BreakGlassRequestMaxAgeMin int
@@ -777,11 +790,12 @@ const (
 	NotifyRequestCreated    NotificationEvent = "request_created"
 	NotifyRequestDecided    NotificationEvent = "request_decided"
 	NotifyExecInProd        NotificationEvent = "exec_in_prod"
+	NotifyFileUploadInProd  NotificationEvent = "file_upload_in_prod"
 	NotifyAdminChanges      NotificationEvent = "admin_changes"
 )
 
 var AllNotificationEvents = []NotificationEvent{
-	NotifyBreakGlassStarted, NotifyBreakGlassRequest, NotifyRequestCreated, NotifyRequestDecided, NotifyExecInProd, NotifyAdminChanges,
+	NotifyBreakGlassStarted, NotifyBreakGlassRequest, NotifyRequestCreated, NotifyRequestDecided, NotifyExecInProd, NotifyFileUploadInProd, NotifyAdminChanges,
 }
 
 // DefaultSettings are used until an admin changes them.
@@ -789,6 +803,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		ExecMaxSessionMinutes:      120,
 		ExecIdleTimeoutMinutes:     30,
+		TransferMaxMB:              100,
 		BreakGlassMode:             BreakGlassSelf,
 		BreakGlassDefaultMin:       60,
 		BreakGlassMaxMinutes:       240,
@@ -801,6 +816,7 @@ func DefaultSettings() Settings {
 			NotifyRequestCreated:    true,
 			NotifyRequestDecided:    true,
 			NotifyExecInProd:        true,
+			NotifyFileUploadInProd:  true,
 			NotifyAdminChanges:      true,
 		}},
 	}
@@ -820,6 +836,25 @@ func ValidDNS1123Subdomain(s string) bool { return len(s) <= 253 && dns1123Subdo
 // DebugContainerPrefix starts the name of every debug container the portal
 // adds; the chart's admission policy accepts no other name.
 const DebugContainerPrefix = "tiphys-debug-"
+
+// MaxFilePathBytes bounds the path of a file transfer.
+const MaxFilePathBytes = 4096
+
+// ValidFilePath reports whether p can name a file in a container for a file
+// transfer: absolute, already clean (no "." or ".." elements, no repeated or
+// trailing slash), not the root, and free of control characters, so it reads
+// the same in the audit as in the container.
+func ValidFilePath(p string) bool {
+	if len(p) < 2 || len(p) > MaxFilePathBytes || p[0] != '/' || path.Clean(p) != p || !utf8.ValidString(p) {
+		return false
+	}
+	for _, r := range p {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
 
 // ExecShells is the allow-list of shells for exec.
 var ExecShells = []string{"/bin/sh", "/bin/bash"}

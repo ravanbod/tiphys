@@ -1,4 +1,6 @@
 import type { AuditFilters } from '../api/types';
+import type { ComboOption } from './comboFilter';
+import { ADMIN_CHANGES, KNOWN_EVENT_TYPES, eventTitle } from './auditLabels';
 
 export type RangeKey = '1h' | '24h' | '7d' | '30d' | 'custom';
 
@@ -17,8 +19,12 @@ export interface AuditUiFilters {
   from: string;
   to: string;
   user: string;
+  /** The permission an event used (view, logs, exec, …). */
   action: string;
   eventType: string;
+  /** An admin change's details.entity and details.operation. */
+  entity: string;
+  operation: string;
   environment: string;
   result: string;
   cluster: string;
@@ -32,12 +38,12 @@ export interface AuditUiFilters {
 export const DEFAULT_RANGE: RangeKey = '24h';
 
 export const EMPTY_AUDIT_FILTERS: AuditUiFilters = {
-  range: DEFAULT_RANGE, from: '', to: '', user: '', action: '', eventType: '', environment: '', result: '',
+  range: DEFAULT_RANGE, from: '', to: '', user: '', action: '', eventType: '', entity: '', operation: '', environment: '', result: '',
   cluster: '', namespace: '', sessionId: '', breakGlassOnly: false, q: '',
 };
 
 // URL param names (short ones kept readable)
-const TEXT_KEYS = ['from', 'to', 'user', 'action', 'eventType', 'environment', 'result', 'cluster', 'namespace', 'sessionId', 'q'] as const;
+const TEXT_KEYS = ['from', 'to', 'user', 'action', 'eventType', 'entity', 'operation', 'environment', 'result', 'cluster', 'namespace', 'sessionId', 'q'] as const;
 
 export function filtersFromParams(p: URLSearchParams): AuditUiFilters {
   const f: AuditUiFilters = { ...EMPTY_AUDIT_FILTERS };
@@ -85,6 +91,8 @@ export function toApiFilters(f: AuditUiFilters, now: number, extra: { limit?: nu
   set('user', f.user);
   set('action', f.action);
   set('eventType', f.eventType);
+  set('entity', f.entity);
+  set('operation', f.operation);
   set('environment', f.environment);
   set('result', f.result);
   set('cluster', f.cluster);
@@ -99,8 +107,36 @@ export function toApiFilters(f: AuditUiFilters, now: number, extra: { limit?: nu
 
 /** Number of non-default filters hidden behind "+ more filters". */
 export function moreFilterCount(f: AuditUiFilters): number {
-  return [f.eventType, f.cluster, f.namespace, f.sessionId].filter((v) => v.trim()).length;
+  return [f.action, f.cluster, f.namespace, f.sessionId].filter((v) => v.trim()).length;
 }
+
+/**
+ * The Action filter: what the Action column shows, i.e. an event type or, for
+ * admin changes, its entity and operation too ("admin.change/grant/delete").
+ */
+export function eventKind(f: Pick<AuditUiFilters, 'eventType' | 'entity' | 'operation'>): string {
+  return [f.eventType, f.entity, f.operation].join('/').replace(/\/+$/, '');
+}
+
+export function eventKindFilters(kind: string): Pick<AuditUiFilters, 'eventType' | 'entity' | 'operation'> {
+  const [eventType = '', entity = '', operation = ''] = kind.split('/');
+  return { eventType, entity, operation };
+}
+
+/** Every event the server records, titled as in the Action column. */
+export const EVENT_KIND_OPTIONS: ComboOption[] = [
+  { value: '', label: 'Any action' },
+  ...KNOWN_EVENT_TYPES.flatMap((t): ComboOption[] => t !== 'admin.change'
+    ? [{ value: t, label: eventTitle({ eventType: t, details: null }) }]
+    : [
+      { value: t, label: 'Any admin change' },
+      ...ADMIN_CHANGES.map(([entity, operation]) => ({
+        value: eventKind({ eventType: t, entity, operation }),
+        label: eventTitle({ eventType: t, details: { entity, operation } }),
+        hint: 'admin change',
+      })),
+    ]),
+];
 
 /** Stable key that changes when a filter changes (all of them are applied by the server). */
 export function serverFilterKey(f: AuditUiFilters): string {

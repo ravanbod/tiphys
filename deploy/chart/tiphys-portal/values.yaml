@@ -75,6 +75,9 @@ ingress:
   # proxy timeouts, e.g. for ingress-nginx:
   #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
   #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  # File uploads are one request body of up to the transfer limit (Settings,
+  # default 100 MB); ingress-nginx allows 1 MB unless raised:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "100m"
   annotations: {}
 
 # Prometheus Operator ServiceMonitor for the metrics port.
@@ -82,6 +85,13 @@ serviceMonitor:
   enabled: false
   interval: 30s
   labels: {}
+
+# File transfers are spooled on this emptyDir at /tmp (the root filesystem is
+# read-only): up to 8 at once, each up to the transfer limit (Settings,
+# default 100 MB). The kubelet evicts the pod beyond the limit, so raise it
+# with the transfer limit.
+transferSpool:
+  sizeLimit: 1Gi
 
 resources:
   requests: {cpu: 100m, memory: 128Mi}

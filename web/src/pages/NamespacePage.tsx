@@ -93,7 +93,7 @@ export function NamespacePage() {
         title={<span className="mono">{ns}</span>}
         subtitle={<>On <span className="mono">{cluster}</span>{list.data ? ` · ${all.length} workload${all.length === 1 ? '' : 's'} you can use` : ''}</>}
       >
-        {info && <EnvBadge env={info.environment} />}
+        {info && <EnvBadge env={info.environment} size="md" />}
         <WhoHasAccess cluster={cluster} namespace={ns} />
       </PageHeader>
 

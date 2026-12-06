@@ -216,10 +216,12 @@ type fakeRecording struct {
 	down     bool
 	segments map[string][][]byte
 	manifest map[string]application.RecordingMeta
+	// transfers are the copies of transferred files by key.
+	transfers map[string][]byte
 }
 
 func newFakeRecording() *fakeRecording {
-	return &fakeRecording{segments: map[string][][]byte{}, manifest: map[string]application.RecordingMeta{}}
+	return &fakeRecording{segments: map[string][][]byte{}, manifest: map[string]application.RecordingMeta{}, transfers: map[string][]byte{}}
 }
 func (f *fakeRecording) setDown(v bool) { f.mu.Lock(); f.down = v; f.mu.Unlock() }
 func (f *fakeRecording) Healthy(context.Context) error {
@@ -258,6 +260,32 @@ func (f *fakeRecording) Open(_ context.Context, prefix string) (io.ReadCloser, e
 		return nil, application.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(bytes.Join(segs, nil))), nil
+}
+
+func (f *fakeRecording) PutTransfer(_ context.Context, key string, r io.Reader, size int64, _ time.Time) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) != size {
+		return fmt.Errorf("transfer %s: got %d bytes, want %d", key, len(data), size)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.down {
+		return fmt.Errorf("minio is down")
+	}
+	f.transfers[key] = data
+	return nil
+}
+func (f *fakeRecording) OpenTransfer(_ context.Context, key string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.transfers[key]
+	if !ok {
+		return nil, application.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 // stubOIDC answers Exchange with whatever claims the test sets.
@@ -391,6 +419,7 @@ func newEnvAuth(t *testing.T, tune func(*serverhttp.Options), tuneAuth func(*app
 	workloads := application.NewWorkloadService(ctx, access, kube, argo, audit, streams, ops, settings, notify, clock, logger)
 	execSvc := application.NewExecService(ctx, access, kube, rec, audit, streams, store, settings, notify, clock, logger)
 	sessions := application.NewSessionService(store, rec, audit, execSvc)
+	files := application.NewFileTransferService(ctx, access, kube, rec, audit, settings, notify, clock, logger, t.TempDir())
 	bg := application.NewBreakGlassService(store, audit, policy, settings, notify, clock, logger)
 	reqs := application.NewAccessRequestService(store, audit, policy, argo, notify, clock)
 	admin := application.NewAdminService(store, audit, policy, settings, notify, auth, streams, access, clock, logger)
@@ -408,7 +437,7 @@ func newEnvAuth(t *testing.T, tune func(*serverhttp.Options), tuneAuth func(*app
 	policy.Changed(ctx)
 
 	h := serverhttp.NewHandler(serverhttp.Services{
-		Auth: auth, Access: access, Workloads: workloads, Exec: execSvc, Sessions: sessions, Audit: audit, BreakGlass: bg,
+		Auth: auth, Access: access, Workloads: workloads, Exec: execSvc, Files: files, Sessions: sessions, Audit: audit, BreakGlass: bg,
 		Requests: reqs, Admin: admin, Clusters: clusters, Argo: argo, Settings: settings, Streams: streams, Policy: policy,
 		Store: store, Kube: kube, Notify: notify,
 	}, httpOptions(tune, t.TempDir()), logger)

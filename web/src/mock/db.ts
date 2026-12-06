@@ -195,7 +195,7 @@ function seed(): Db {
     createdBy, createdAt: iso(now - 20 * DAY), environment: null, ...extra,
   });
   const grants: GrantView[] = [
-    g(1, { kind: 'team', id: 1, name: 'Payments' }, { kind: 'argo_project', argoProject: 'payments' }, ['logs', 'exec', 'restart', 'run-job', 'sync', 'rollback'], null, 'Core team'),
+    g(1, { kind: 'team', id: 1, name: 'Payments' }, { kind: 'argo_project', argoProject: 'payments' }, ['logs', 'exec', 'file-download', 'file-upload', 'restart', 'run-job', 'sync', 'rollback'], null, 'Core team'),
     g(2, { kind: 'team', id: 1, name: 'Payments' }, { kind: 'namespace', cluster: 'prod-2', namespace: 'search-indexer' }, ['logs'], null, 'Cross-team debugging'),
     g(3, { kind: 'user', id: 1, name: 'Sara Moradi' }, { kind: 'workloads', cluster: 'staging-1', namespace: 'payments-api', workloads: [{ kind: 'Deployment', name: 'payments-api' }, { kind: 'Deployment', name: 'payments-gateway' }] }, ['logs', 'exec', 'run-job'], now + 13 * DAY, 'Release prep'),
     g(4, { kind: 'team', id: 1, name: 'Payments' }, { kind: 'namespace', cluster: 'staging-1', namespace: 'notifications-worker' }, ['logs'], null, ''),
@@ -247,9 +247,9 @@ function seed(): Db {
   ];
 
   const settings: SettingsView = {
-    breakGlassMode: 'self', breakGlassRequestMaxAgeMinutes: 60, execMaxSessionMinutes: 30, execIdleTimeoutMinutes: 10, breakGlassDefaultMinutes: 60, breakGlassMaxMinutes: 120,
+    breakGlassMode: 'self', breakGlassRequestMaxAgeMinutes: 60, execMaxSessionMinutes: 30, execIdleTimeoutMinutes: 10, transferMaxMB: 100, breakGlassDefaultMinutes: 60, breakGlassMaxMinutes: 120,
     retentionAuditDays: 365, retentionRecordingsDays: 90,
-    rocket: { webhookUrl: 'https://chat.internal/hooks/9fK2xQ7', channel: '#platform-access', events: { break_glass_started: true, break_glass_requested: true, request_created: true, request_decided: false, exec_in_prod: true, admin_changes: true } },
+    rocket: { webhookUrl: 'https://chat.internal/hooks/9fK2xQ7', channel: '#platform-access', events: { break_glass_started: true, break_glass_requested: true, request_created: true, request_decided: false, exec_in_prod: true, file_upload_in_prod: true, admin_changes: true } },
     lokiRetentionInfo: 'Loki keeps audit lines for 400 days (set by operations).',
     argoSyncClusterKinds: [],
   };
@@ -297,6 +297,7 @@ function seed(): Db {
   push(18, 'nima.karimi', 4, 'exec.denied', 'exec', 'denied', { cluster: 'prod-2', namespace: 'search-indexer', workloadName: 'search-indexer', environment: 'prod', reason: 'outside_window' });
   push(20, 'nima.karimi', 4, 'break_glass.started', null, 'succeeded', { cluster: 'prod-2', namespace: 'search-indexer', environment: 'prod', breakGlassId: 1, details: { reason: bgNima.reason, minutes: 30 } });
   push(21, 'mina.hosseini', 5, 'logs.viewed', 'logs', 'allowed', { cluster: 'staging-1', namespace: 'notifications-worker', workloadName: 'notifications-worker', pod: 'notifications-worker-5c8d7-hq2lm', container: 'app', environment: 'staging', details: { tailLines: 1000, follow: true } });
+  push(30, 'sara.moradi', 1, 'file.download', 'file-download', 'succeeded', { cluster: 'prod-1', namespace: 'payments-api', workloadKind: 'Deployment', workloadName: 'payments-api', pod: 'payments-api-7d9c6b5f4-2kq8x', container: 'app', environment: 'prod', details: { path: '/var/log/app/app.log', transferId: 'c2f1e0a4-5b6d-4e7f-8a9b-0c1d2e3f4a5b', bytes: 18_432, sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', objectKey: 'transfers/2026/12/c2f1e0a4-5b6d-4e7f-8a9b-0c1d2e3f4a5b' } });
   push(35, 'sara.moradi', 1, 'restart', 'restart', 'succeeded', { cluster: 'prod-1', namespace: 'payments-api', workloadKind: 'Deployment', workloadName: 'payments-gateway', environment: 'prod', details: { outcome: 'succeeded' } });
   push(40, 'arash.rahimi', 6, 'exec.denied', 'exec', 'denied', { cluster: 'prod-1', namespace: 'payments-api', workloadName: 'payments-api', environment: 'prod', reason: 'no_grant' });
   push(58, 'mina.hosseini', 5, 'access_request.created', null, 'succeeded', { cluster: 'staging-1', namespace: 'notifications-worker', environment: 'staging', details: { requestId: 2 } });

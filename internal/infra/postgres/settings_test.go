@@ -18,7 +18,7 @@ func TestSettings(t *testing.T) {
 	}
 
 	s := domain.DefaultSettings()
-	s.ExecMaxSessionMinutes, s.RetentionAuditDays, s.BreakGlassMaxMinutes = 90, 30, 480
+	s.ExecMaxSessionMinutes, s.RetentionAuditDays, s.BreakGlassMaxMinutes, s.TransferMaxMB = 90, 30, 480, 250
 	s.BreakGlassMode, s.BreakGlassRequestMaxAgeMin = domain.BreakGlassApproval, 15
 	s.Rocket.WebhookURL, s.Rocket.Channel = "https://chat.example/hooks/x", "#ops"
 	s.Rocket.Events[domain.NotifyExecInProd] = false
@@ -36,7 +36,7 @@ func TestSettings(t *testing.T) {
 	var rows int
 	var by string
 	must(t, f.owner.QueryRow(f.ctx, `SELECT count(*), max(updated_by) FROM settings`).Scan(&rows, &by))
-	if rows != 11 || by != "admin2" {
+	if rows != 12 || by != "admin2" {
 		t.Fatalf("rows=%d updated_by=%s", rows, by)
 	}
 

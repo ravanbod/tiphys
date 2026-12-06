@@ -120,6 +120,9 @@ func (r auditRepo) List(ctx context.Context, f application.AuditFilter) ([]domai
 	if f.EntityID != "" {
 		w.add("details->>'id' = ?", f.EntityID)
 	}
+	if f.Operation != "" {
+		w.add("details->>'operation' = ?", f.Operation)
+	}
 	if f.Text != "" {
 		// strpos on lowercased values: a case-insensitive substring match
 		// that needs no LIKE escaping.

@@ -68,6 +68,34 @@ export async function requestText(path: string, signal?: AbortSignal): Promise<s
   return res.text();
 }
 
+/** A downloaded file and the sha256 the server computed while reading it. */
+export interface FileBody {
+  blob: Blob;
+  sha256: string;
+}
+
+/** Fetches a binary body (a file from a container). */
+export async function requestFile(path: string, signal?: AbortSignal): Promise<FileBody> {
+  const res = await fetch(BASE + path, { credentials: 'same-origin', signal, headers: { Accept: '*/*' } });
+  if (res.status === 401) return redirectToLogin();
+  if (!res.ok) throw toApiError(res.status, await res.text().catch(() => ''));
+  return { blob: await res.blob(), sha256: res.headers.get('X-Tiphys-Sha256') ?? '' };
+}
+
+/** Sends a file as the raw request body (an upload into a container). */
+export async function requestUpload<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': csrfToken },
+    body: file,
+    credentials: 'same-origin',
+    signal,
+  });
+  if (res.status === 401) return redirectToLogin();
+  if (!res.ok) throw toApiError(res.status, await res.text().catch(() => ''));
+  return (await res.json()) as T;
+}
+
 export const get = <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, { signal });
 export const post = <T>(path: string, body?: unknown) => request<T>('POST', path, { body: body ?? {} });
 export const put = <T>(path: string, body?: unknown) => request<T>('PUT', path, { body });

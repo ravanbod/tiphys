@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -892,6 +893,58 @@ func TestCheckSyncClusterKind(t *testing.T) {
 	} {
 		if got := CheckSyncClusterKind(entry) == ""; got != ok {
 			t.Errorf("%q: allowed=%v, want %v (%s)", entry, got, ok, CheckSyncClusterKind(entry))
+		}
+	}
+}
+
+func TestDecide_FileTransferActions(t *testing.T) {
+	ns := Scope{Kind: ScopeNamespace, Cluster: "prod-1", Namespace: "a"}
+	f := fixture{
+		clEnv: map[string]string{"prod-1": "prod"},
+		grants: []Grant{
+			teamGrant(1, 10, ns, ActionExec),
+			{ID: 2, HolderKind: HolderUser, UserID: 1, Scope: Scope{Kind: ScopeNamespace, Cluster: "prod-1", Namespace: "b"}, Actions: []Action{ActionFileDownload}},
+		},
+		windows: []TimeWindow{{
+			ID: 1, Name: "prod hours", ScopeKind: WindowEnvironment, ScopeValue: "prod", Actions: []Action{ActionFileDownload},
+			Days:  []time.Weekday{time.Wednesday},
+			Start: 9 * 60, End: 18 * 60, Timezone: "Asia/Tehran", Effect: AllowInside, Enabled: true,
+		}},
+	}
+	p := f.policy()
+	a := Target{Cluster: "prod-1", Namespace: "a", Workload: WorkloadRef{KindDeployment, "web"}}
+	b := Target{Cluster: "prod-1", Namespace: "b", Workload: WorkloadRef{KindDeployment, "web"}}
+
+	// exec does not include the file actions.
+	for _, act := range []Action{ActionFileDownload, ActionFileUpload} {
+		if d := Decide(p, dev, a, act, wed1000); d.Allowed || d.Reason != ReasonNoGrant {
+			t.Fatalf("%s with exec only: %+v", act, d)
+		}
+	}
+	// file-download includes view, not upload, and time windows limit it.
+	if d := Decide(p, dev, b, ActionView, wed1801); !d.Allowed {
+		t.Fatalf("view with file-download: %+v", d)
+	}
+	if d := Decide(p, dev, b, ActionFileUpload, wed1000); d.Allowed {
+		t.Fatalf("upload with file-download: %+v", d)
+	}
+	if d := Decide(p, dev, b, ActionFileDownload, wed1000); !d.Allowed {
+		t.Fatalf("download inside the window: %+v", d)
+	}
+	if d := Decide(p, dev, b, ActionFileDownload, wed1801); d.Allowed || d.Reason != ReasonOutsideWindow {
+		t.Fatalf("download after the window: %+v", d)
+	}
+}
+
+func TestValidFilePath(t *testing.T) {
+	for _, p := range []string{"/tmp/a.txt", "/var/log/app log.txt", "/a", "/دیتا/فایل"} {
+		if !ValidFilePath(p) {
+			t.Errorf("%q should be valid", p)
+		}
+	}
+	for _, p := range []string{"", "/", "a.txt", "./a", "/tmp/../etc/passwd", "/tmp/./a", "/tmp//a", "/tmp/", "/tmp/a\nb", "/tmp/a\x00", "/tmp/\xff", "/" + strings.Repeat("a", MaxFilePathBytes)} {
+		if ValidFilePath(p) {
+			t.Errorf("%q should be invalid", p)
 		}
 	}
 }

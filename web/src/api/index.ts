@@ -3,6 +3,7 @@ export * from './errors';
 export { api, podsPath, workloadPath } from './endpoints';
 export type { WorkloadRef, LogOptions } from './endpoints';
 export { setCsrfToken, getCsrfToken } from './client';
+export type { FileBody } from './client';
 export { openStream, wsUrl } from './ws';
 export { watchOperation } from './sse';
 export { openLive } from './live';

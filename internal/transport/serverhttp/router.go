@@ -80,6 +80,8 @@ func NewRouter(h *Handler, logger *zap.Logger, ginMode string) *gin.Engine {
 	api.POST(ns+"/workloads/:kind/:name/restart", user, h.Restart)
 	api.DELETE(ns+"/workloads/:kind/:name/pods/:pod", user, h.DeletePod)
 	api.GET(ns+"/workloads/:kind/:name/pods/:pod/logs/download", user, h.DownloadLogs)
+	api.GET(ns+"/workloads/:kind/:name/pods/:pod/file", user, h.DownloadFile)
+	api.POST(ns+"/workloads/:kind/:name/pods/:pod/file", user, h.UploadFile)
 	api.GET(ns+"/access", user, h.WhoHasAccess)
 	api.GET(ns+"/events", user, h.NamespaceEvents)
 	api.GET(ns+"/pods", user, h.OtherPods)
@@ -135,6 +137,7 @@ func NewRouter(h *Handler, logger *zap.Logger, ginMode string) *gin.Engine {
 	api.POST("/sessions/:id/terminate", admin, h.TerminateSession)
 	api.GET("/audit", staff, h.AuditList)
 	api.GET("/audit/export.csv", staff, h.AuditExport)
+	api.GET("/audit/:id/file", staff, h.AuditFileCopy)
 
 	// Admin configuration; auditors may read.
 	a := api.Group("/admin", h.adminOrReadOnlyAuditor())
